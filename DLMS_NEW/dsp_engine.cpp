@@ -65,7 +65,9 @@ DspEngine::DspEngine()
         _limiterMinGr[i] = 1.0f;
     }
     _meterDecimateCounter = 0;
-    for (int i = 0; i < 2; i++) { _accInPeak[i] = 0.0f; _gateGain[i] = 0.0f; _gateHoldBlocks[i] = 0; _gateSustainBlocks[i] = 0; }
+    for (int i = 0; i < 2; i++) { _accInPeak[i] = 0.0f; _gateGain[i] = 0.0f; _gateHoldBlocks[i] = 0; _gateSustainBlocks[i] = 0; _dInPk[i] = 0.0f; _dInSum[i] = 0.0; }
+    _dInN = 0;
+    for (int i = 0; i < 4; i++) _dOutPk[i] = 0.0f;
     for (int i = 0; i < 4; i++) _accOutPeak[i] = 0.0f;
     _configVersion = 1;
 }
@@ -661,12 +663,16 @@ void DspEngine::processBlock(const int32_t* in_pcm, int32_t* out1_pcm, int32_t* 
             if (!_inPeq[c][b].isPassthrough()) _inPeq[c][b].processBlock(x, n);
         }
 
-        float pk = 0.0f, sq = 0.0f;
+        float pk = 0.0f, sq = 0.0f, sum = 0.0f;
         for (int i = 0; i < n; i++) {
             float a = fabsf(x[i]);
             if (a > pk) pk = a;
             sq += x[i] * x[i];
+            sum += x[i];
         }
+        if (pk > _dInPk[c]) _dInPk[c] = pk;
+        _dInSum[c] += sum;
+        if (c == 0) _dInN += n;
         in_peak[c] = pk;
         in_sq_sum[c] = sq;
         if (pk > _accInPeak[c]) _accInPeak[c] = pk;
@@ -858,6 +864,7 @@ void DspEngine::processBlock(const int32_t* in_pcm, int32_t* out1_pcm, int32_t* 
         _limiterEnvelope[ch] = env;
         _limiterMinGr[ch] = minGr;
         out_peak[ch] = pk;
+        if (pk > _dOutPk[ch]) _dOutPk[ch] = pk;
         if (pk > _accOutPeak[ch]) _accOutPeak[ch] = pk;
         out_sq_sum[ch] = sq;
     }
@@ -911,6 +918,24 @@ void DspEngine::processBlock(const int32_t* in_pcm, int32_t* out1_pcm, int32_t* 
     _cpuUsageAvg = _cpuUsageAvg * 0.95f + current_cpu * 0.05f;
     _meters.cpu_usage_pct = _cpuUsageAvg;
     _meters.uptime_sec = (uint32_t)(esp_timer_get_time() / 1000000ULL);
+}
+
+DspEngine::Diag DspEngine::takeDiag() {
+    auto db = [](float v) { return (v > 1e-9f) ? 20.0f * log10f(v) : -180.0f; };
+    Diag d;
+    for (int c = 0; c < 2; c++) {
+        d.inPkDb[c] = db(_dInPk[c]);
+        d.inDcDb[c] = db(_dInN ? fabsf((float)(_dInSum[c] / (double)_dInN)) : 0.0f);
+        d.gate[c] = _gateGain[c];
+        _dInPk[c] = 0.0f;
+        _dInSum[c] = 0.0;
+    }
+    _dInN = 0;
+    for (int o = 0; o < 4; o++) {
+        d.outPkDb[o] = db(_dOutPk[o]);
+        _dOutPk[o] = 0.0f;
+    }
+    return d;
 }
 
 VuMeterData DspEngine::getMeterData() {

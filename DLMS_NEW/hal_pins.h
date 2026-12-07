@@ -83,5 +83,9 @@
 #define INPUT_GATE_RELEASE_MS  150      // waktu menutup (fade-out)
 #define INPUT_GATE_ATTACK_MS   1        // waktu membuka (fade-in)
 
+// Diagnosa audio ke Serial Monitor (115200): tiap 100 ms cetak level input (sebelum gate), DC offset,
+// posisi gate, dan level 4 output — hanya saat ada sinyal di atas -90 dBFS. 0 = matikan.
+#define DLMS_AUDIO_DIAG        1
+
 // 5. Konfigurasi Serial Debug
 #define SERIAL_DEBUG_BAUD 115200

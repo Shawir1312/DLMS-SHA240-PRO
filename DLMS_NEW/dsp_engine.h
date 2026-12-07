@@ -59,6 +59,10 @@ public:
     // Ambil data VU Meter & Telemetri Real-time
     VuMeterData getMeterData();
 
+    // Diagnosa: nilai terbesar sejak pemanggilan terakhir (dB), lalu direset
+    struct Diag { float inPkDb[2]; float inDcDb[2]; float gate[2]; float outPkDb[4]; };
+    Diag takeDiag();
+
     // Nilai mentah ADC terakhir (untuk diagnosa koneksi bus I2S)
     int32_t getLastRawInA() const { return _lastRawInA; }
     int32_t getLastRawInB() const { return _lastRawInB; }
@@ -115,6 +119,12 @@ private:
     float _gateGain[2];
     uint32_t _gateHoldBlocks[2];
     uint32_t _gateSustainBlocks[2];   // berapa blok berturut-turut sinyal di atas ambang
+
+    // Akumulator diagnosa
+    float _dInPk[2];
+    double _dInSum[2];
+    uint32_t _dInN;
+    float _dOutPk[4];
 
     // Polarity crossfade
     float _polarityGain[4];
