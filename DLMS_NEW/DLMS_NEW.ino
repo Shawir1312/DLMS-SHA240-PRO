@@ -61,18 +61,8 @@ static void audioTask(void* param) {
 
     while (1) {
         if (g_dspStorageBusy) {
-            // Flash LittleFS sedang ditulis/dibaca: proses audio ditahan, tapi DAC tetap diberi data dither
-            // (bukan nol) agar auto-mute PCM5102 tidak aktif lalu menyala lagi dengan bunyi "tut".
-            static int32_t ditherPcm[AUDIO_BLOCK_FRAMES * 2];
-            static bool ditherReady = false;
-            if (!ditherReady) {
-                for (int i = 0; i < AUDIO_BLOCK_FRAMES * 2; i++) {
-                    ditherPcm[i] = ((i / 2) & 1) ? DAC_ANTI_MUTE_DITHER : -DAC_ANTI_MUTE_DITHER;
-                }
-                ditherReady = true;
-            }
-            i2sDuplex.writeDac1(ditherPcm, AUDIO_BLOCK_FRAMES); // menunggu ruang DMA = jeda ~0.67 ms
-            i2sDuplex.writeDac2(ditherPcm, AUDIO_BLOCK_FRAMES);
+            // Flash LittleFS sedang ditulis/dibaca. Tunda sejenak agar I2S tidak desync/underflow
+            vTaskDelay(pdMS_TO_TICKS(2));
             continue;
         }
 
@@ -200,17 +190,6 @@ void setup() {
     } else {
         Serial.println("[I2S] ERROR menginisialisasi I2S Duplex!");
     }
-    // Task audio langsung jalan setelah I2S aktif (bukan menunggu animasi boot selesai):
-    // DAC segera menerima data (dither) sehingga tidak lama dalam auto-mute PCM5102.
-    xTaskCreatePinnedToCore(
-        audioTask,
-        "audio_task",
-        8192,
-        NULL,
-        configMAX_PRIORITIES - 1, // Prioritas tertinggi, sama dengan firmware referensi
-        &s_audioTaskHandle,
-        1 // Core 1
-    );
     animateBootProgress(75, 85, "Menyalakan audio..", 650);
 
     // 7. Inisialisasi Rotary Encoder & Tombol K0 (85% - 92%)
@@ -227,6 +206,16 @@ void setup() {
     animateBootProgress(98, 100, "Sistem siap!", 200);
     delay(500); // Tahan tampilan 100% "Sistem siap!" selama 0.5 detik
 
+    // 10. Buat Task Real-Time Audio di Core 1 (Prioritas 5)
+    xTaskCreatePinnedToCore(
+        audioTask,
+        "audio_task",
+        8192,
+        NULL,
+        configMAX_PRIORITIES - 1, // Prioritas tertinggi, sama dengan firmware referensi
+        &s_audioTaskHandle,
+        1 // Core 1
+    );
 
     // 10. Buat Task UI di Core 0 (Prioritas 3, Stack 10KB)
     tftDisplay.setScreen(SCREEN_HOME);
