@@ -114,6 +114,7 @@ private:
     // Noise gate input
     float _gateGain[2];
     uint32_t _gateHoldBlocks[2];
+    uint32_t _gateSustainBlocks[2];   // berapa blok berturut-turut sinyal di atas ambang
 
     // Polarity crossfade
     float _polarityGain[4];

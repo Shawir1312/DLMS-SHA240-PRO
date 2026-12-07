@@ -65,7 +65,7 @@ DspEngine::DspEngine()
         _limiterMinGr[i] = 1.0f;
     }
     _meterDecimateCounter = 0;
-    for (int i = 0; i < 2; i++) { _accInPeak[i] = 0.0f; _gateGain[i] = 0.0f; _gateHoldBlocks[i] = 0; }
+    for (int i = 0; i < 2; i++) { _accInPeak[i] = 0.0f; _gateGain[i] = 0.0f; _gateHoldBlocks[i] = 0; _gateSustainBlocks[i] = 0; }
     for (int i = 0; i < 4; i++) _accOutPeak[i] = 0.0f;
     _configVersion = 1;
 }
@@ -674,20 +674,39 @@ void DspEngine::processBlock(const int32_t* in_pcm, int32_t* out1_pcm, int32_t* 
 #if INPUT_GATE_ENABLE
         // Noise gate (setelah meter, jadi meter tetap menampilkan input asli)
         {
-            static const float openLin = powf(10.0f, INPUT_GATE_OPEN_DB / 20.0f);
-            const uint32_t holdBlocks = (uint32_t)((float)INPUT_GATE_HOLD_MS * 0.001f * (float)_sampleRate / (float)AUDIO_BLOCK_FRAMES);
+            static const float openLin    = powf(10.0f, INPUT_GATE_OPEN_DB / 20.0f);
+            static const float instantLin = powf(10.0f, INPUT_GATE_INSTANT_DB / 20.0f);
+            const float blocksPerMs = 0.001f * (float)_sampleRate / (float)AUDIO_BLOCK_FRAMES;
+            const uint32_t holdBlocks    = (uint32_t)((float)INPUT_GATE_HOLD_MS * blocksPerMs);
+            const uint32_t sustainBlocks = (uint32_t)((float)INPUT_GATE_SUSTAIN_MS * blocksPerMs);
             const float attackK  = 1.0f / ((float)INPUT_GATE_ATTACK_MS * 0.001f * (float)_sampleRate);
             const float releaseK = 1.0f / ((float)INPUT_GATE_RELEASE_MS * 0.001f * (float)_sampleRate);
-            if (pk > openLin) _gateHoldBlocks[c] = holdBlocks;
-            else if (_gateHoldBlocks[c] > 0) _gateHoldBlocks[c]--;
+            const bool isOpen = (_gateHoldBlocks[c] > 0);
+            if (pk > openLin) {
+                if (_gateSustainBlocks[c] < 0xFFFFFFFFu) _gateSustainBlocks[c]++;
+                // Sudah terbuka (musik berjalan): tetap terbuka. Tertutup: buka hanya bila keras atau bertahan.
+                if (isOpen || pk > instantLin || _gateSustainBlocks[c] >= sustainBlocks) _gateHoldBlocks[c] = holdBlocks;
+            } else {
+                _gateSustainBlocks[c] = 0;
+                if (_gateHoldBlocks[c] > 0) _gateHoldBlocks[c]--;
+            }
             const float gt = (_gateHoldBlocks[c] > 0) ? 1.0f : 0.0f;
             float gg = _gateGain[c];
-            const float gk = (gt > gg) ? attackK : releaseK;
-            for (int i = 0; i < n; i++) {
-                gg += (gt - gg) * gk;
-                x[i] *= gg;
+            if (gt > gg) {
+                // Buka: cepat (eksponensial ~1 ms)
+                for (int i = 0; i < n; i++) {
+                    gg += (gt - gg) * attackK;
+                    x[i] *= gg;
+                }
+            } else {
+                // Tutup: LINEAR sampai benar-benar nol dalam RELEASE_MS
+                // (eksponensial menyisakan ekor: 1 dtk setelah musik berhenti baru turun ~-29 dB)
+                for (int i = 0; i < n; i++) {
+                    gg -= releaseK;
+                    if (gg < 0.0f) gg = 0.0f;
+                    x[i] *= gg;
+                }
             }
-            if (gg < 1e-6f) gg = 0.0f; // hindari angka denormal
             _gateGain[c] = gg;
         }
 #endif

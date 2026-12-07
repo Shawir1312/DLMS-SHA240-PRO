@@ -75,7 +75,10 @@
 // Noise gate input: bila input lebih pelan dari ambang selama HOLD, input ditutup halus.
 // Meredam bunyi kecil dari sumber musik (HP / Bluetooth) yang muncul ~1 detik setelah musik berhenti.
 #define INPUT_GATE_ENABLE      1        // 0 = matikan gate
-#define INPUT_GATE_OPEN_DB     -60.0f   // buka bila puncak input di atas ini (dBFS)
+#define INPUT_GATE_OPEN_DB     -60.0f   // sinyal di atas ini dianggap "ada musik" (dBFS)
+#define INPUT_GATE_SUSTAIN_MS  40       // gate tertutup hanya terbuka bila sinyal bertahan selama ini...
+#define INPUT_GATE_INSTANT_DB  -35.0f   // ...atau langsung terbuka bila sinyal sekeras ini (dBFS)
+                                        // -> bunyi "tut" pendek & pelan dari sumber tidak bisa membuka gate
 #define INPUT_GATE_HOLD_MS     500      // tetap terbuka selama ini setelah sinyal terakhir
 #define INPUT_GATE_RELEASE_MS  150      // waktu menutup (fade-out)
 #define INPUT_GATE_ATTACK_MS   1        // waktu membuka (fade-in)
