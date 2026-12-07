@@ -20,6 +20,26 @@
 #include "rotary_encoder.h"
 #include "tft_display.h"
 #include "web_server_dsp.h"
+#include <nvs_flash.h>
+
+// NVS hanya dipakai WiFi (kalibrasi radio & setting AP); preset DLMS ada di LittleFS.
+// Sisa data sketch lama (namespace "dlms": prst_0..9 dll) bisa memenuhi NVS sehingga
+// WiFi gagal menyimpan kalibrasi (phy_init ... failed 0x1105). Kosongkan bila hampir penuh.
+static void cleanNvsIfFull() {
+    nvs_stats_t st;
+    if (nvs_get_stats(NULL, &st) != ESP_OK) return;
+    // Sisa sketch lama ada? (DLMS_NEW sendiri tidak pernah membuat namespace "dlms")
+    nvs_handle_t h;
+    bool leftover = (nvs_open("dlms", NVS_READONLY, &h) == ESP_OK);
+    if (leftover) nvs_close(h);
+    // free_entries ikut menghitung 1 halaman cadangan (126 entri) yang tidak bisa dipakai;
+    // WiFi + kalibrasi butuh ~100 entri lagi -> di bawah 250 berarti praktis penuh
+    if (!leftover && st.free_entries >= 250) return;
+    Serial.printf("[NVS] Penuh/sisa sketch lama (%u entri bebas) -> dikosongkan\n", (unsigned)st.free_entries);
+    nvs_flash_deinit();
+    nvs_flash_erase();
+    nvs_flash_init();
+}
 
 // Task handles
 static TaskHandle_t s_audioTaskHandle = nullptr;
@@ -135,11 +155,13 @@ void setup() {
 
     // 2. Inisialisasi Layar TFT ST7735 1.8" & Tampilkan Layar Booting Segera (0% - 20%)
     tftDisplay.begin();
-    animateBootProgress(0, 20, "Inisialisasi sistem...", 650);
+    animateBootProgress(0, 20, "Memulai sistem...", 650);
+
+    cleanNvsIfFull(); // sebelum WiFi menyala
 
     // 3. Inisialisasi Storage Manager (20% - 40%)
     storageManager.begin();
-    animateBootProgress(20, 40, "Mounting Flash Storage...", 650);
+    animateBootProgress(20, 40, "Membuka memori...", 650);
 
     // 4. Memeriksa Slot Aktif & Muat Konfigurasi Preset (40% - 55%)
     static DspPreset activePreset;
@@ -150,32 +172,35 @@ void setup() {
         activePreset = StorageManager::getFactoryPreset();
         Serial.println("[Storage] Memakai Factory Default Preset");
     }
-    animateBootProgress(40, 55, "Memeriksa slot aktif...", 550);
+    animateBootProgress(40, 55, "Cek slot aktif...", 550);
 
     // 5. Inisialisasi DSP Engine (Core 1) (55% - 75%, menyorot 66% sesuai referensi UI Menu LCD)
     dspEngine.init(AUDIO_SAMPLE_RATE);
     dspEngine.setConfig(activePreset);
-    animateBootProgress(55, 66, "Memuat preset terakhir...", 550);
-    animateBootProgress(66, 75, "Konfigurasi Biquad Core...", 450);
+    animateBootProgress(55, 66, "Memuat preset...", 550);
+    animateBootProgress(66, 75, "Menyiapkan filter", 450);
 
     // 6. Inisialisasi Hardware I2S Duplex (75% - 85%)
+    // Pasang interrupt encoder SEBELUM I2S jalan: attachInterrupt dijalankan lewat task ipc1
+    // (stack kecil); bila interrupt DMA I2S datang bersamaan -> stack overflow / Guru Meditation.
+    rotaryControl.begin();
+
     if (i2sDuplex.begin(AUDIO_SAMPLE_RATE)) {
         Serial.println("[I2S] Bluetooth Slave + Dual DAC Driver: READY");
     } else {
         Serial.println("[I2S] ERROR menginisialisasi I2S Duplex!");
     }
-    animateBootProgress(75, 85, "Driver I2S Duplex...", 650);
+    animateBootProgress(75, 85, "Menyalakan audio..", 650);
 
     // 7. Inisialisasi Rotary Encoder & Tombol K0 (85% - 92%)
-    rotaryControl.begin();
     Serial.printf("[Control] Encoder EC11 & K0: READY (CLK=%d, DT=%d, SW=%d, K0=%d)\n",
                   ENCODER_CLK_PIN, ENCODER_DT_PIN, ENCODER_SW_PIN, BUTTON_K0_PIN);
-    animateBootProgress(85, 92, "Encoder EC11 & K0...", 500);
+    animateBootProgress(85, 92, "Encoder & tombol..", 500);
 
     // 8. Inisialisasi Web Server & WiFi SoftAP (92% - 98%)
     webServerDsp.begin();
     Serial.printf("[Web] Remote Dashboard: http://%s\n", webServerDsp.getIpAddress().c_str());
-    animateBootProgress(92, 98, "Web Server SoftAP...", 500);
+    animateBootProgress(92, 98, "Menyiapkan web...", 500);
 
     // 9. Booting Selesai 100% (98% - 100% lalu tahan tampilan)
     animateBootProgress(98, 100, "Sistem siap!", 200);
@@ -187,7 +212,7 @@ void setup() {
         "audio_task",
         8192,
         NULL,
-        5, // Prioritas real-time audio terstandar ESP-IDF
+        configMAX_PRIORITIES - 1, // Prioritas tertinggi, sama dengan firmware referensi
         &s_audioTaskHandle,
         1 // Core 1
     );

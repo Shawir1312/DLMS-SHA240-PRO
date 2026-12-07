@@ -65,6 +65,23 @@ public:
         return out;
     }
 
+    // Proses satu blok sekaligus: koefisien & state tetap di register FPU (jauh lebih hemat CPU)
+    inline void processBlock(float* x, int n) {
+        const BiquadCoeffs c = coeffs[activeIdx];
+        float z1 = s1, z2 = s2;
+        for (int i = 0; i < n; i++) {
+            float in = x[i];
+            float out = in * c.b0 + z1;
+            z1 = in * c.b1 - out * c.a1 + z2;
+            z2 = in * c.b2 - out * c.a2;
+            x[i] = out;
+        }
+        // Anti-explosion guard per blok (bukan per sampel)
+        if (__builtin_expect(!(fabsf(z1) < 4.0f && fabsf(z2) < 4.0f), 0)) { z1 = 0.0f; z2 = 0.0f; }
+        s1 = z1;
+        s2 = z2;
+    }
+
     // Hitung magnitude response (dalam dB) pada frekuensi tertentu
     float getMagnitudeDb(float f, float fs) const {
         if (f <= 0.0f || fs <= 0.0f) return 0.0f;
@@ -293,6 +310,11 @@ public:
             out = biquads[i].process(out);
         }
         return out;
+    }
+
+    inline void processBlock(float* x, int n) {
+        int cnt = activeCount;
+        for (int i = 0; i < cnt; i++) biquads[i].processBlock(x, n);
     }
 
     float getMagnitudeDb(float f, float fs) const {

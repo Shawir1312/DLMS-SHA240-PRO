@@ -13,6 +13,13 @@ static WebServer server(80);
 static DNSServer dnsServer;
 static const byte DNS_PORT = 53;
 
+// Balasan OK + versi config terbaru: web tahu perubahan ini miliknya sendiri (tidak perlu reload penuh)
+static void sendOk() {
+    char buf[48];
+    snprintf(buf, sizeof(buf), "{\"status\":\"ok\",\"ver\":%lu}", (unsigned long)dspEngine.getConfigVersion());
+    server.send(200, "application/json", buf);
+}
+
 static void webServerTask(void* param) {
     while (1) {
         webServerDsp.loop();
@@ -22,7 +29,7 @@ static void webServerTask(void* param) {
 
 WebServerDsp::WebServerDsp()
     : _isRunning(false),
-      _wifiMode(DSP_WIFI_AP),
+      _wifiMode(DSP_WIFI_OFF),
       _isApMode(true),
       _apSsid("DLMS-DSP-SHAWIR"),
       _apPass("0987654321")
@@ -39,11 +46,12 @@ bool WebServerDsp::begin() {
     // 3. Jalankan Web Task di Core 0 (prioritas 1)
     xTaskCreatePinnedToCore(webServerTask, "web_task", 8192, NULL, 1, NULL, 0);
 
-    // 4. Inisialisasi mode WiFi sesuai konfigurasi preset aktif
-    const DspPreset& cfg = dspEngine.getConfig();
-    uint8_t initMode = cfg.setup.wifi_mode;
-    if (initMode > 2) initMode = DSP_WIFI_AP;
-    setWifiMode(initMode);
+    // 4. WiFi SELALU MATI saat alat dinyalakan (pancaran WiFi menimbulkan bunyi "tu-tu-tu" di audio).
+    //    Nyalakan hanya saat perlu lewat Menu -> Setup -> Mode WiFi; setelah alat dimatikan, kembali Off.
+    setWifiMode(DSP_WIFI_OFF);
+    SetupConfig su = dspEngine.getConfig().setup;
+    su.wifi_mode = DSP_WIFI_OFF;
+    dspEngine.setSetup(su);
 
     return true;
 }
@@ -260,7 +268,7 @@ void WebServerDsp::setupRoutes() {
         bool m = doc["mute"] | false;
         dspEngine.setMasterMute(m);
         storageManager.markConfigChanged();
-        server.send(200, "application/json", "{\"status\":\"ok\"}");
+        sendOk();
     });
 
     // 5. Update Channel (In A/B & Out 1..4: Gain, Mute, Polarity, Routing, Name)
@@ -281,7 +289,7 @@ void WebServerDsp::setupRoutes() {
             if (doc.containsKey("source")) dspEngine.setOutputSource(ch, doc["source"]);
         }
         storageManager.markConfigChanged();
-        server.send(200, "application/json", "{\"status\":\"ok\"}");
+        sendOk();
     });
 
     // 6. Update Output Mode (Mode 1: Stereo Pair 1-2 & 3-4 Linked vs Mode 2: 4-Way Individual)
@@ -290,11 +298,9 @@ void WebServerDsp::setupRoutes() {
         JsonDocument doc;
         deserializeJson(doc, server.arg("plain"));
         uint8_t m = doc["out_mode"] | 0;
-        DspPreset cfg = dspEngine.getConfig();
-        cfg.setup.out_mode = (m > 1) ? 1 : m;
-        dspEngine.setConfig(cfg);
+        dspEngine.setOutMode(m); // tanpa reset filter/delay -> tanpa glitch
         storageManager.markConfigChanged();
-        server.send(200, "application/json", "{\"status\":\"ok\"}");
+        sendOk();
     });
 
     // 7. Update PEQ Band (Input 0..1 atau Output 0..3)
@@ -319,7 +325,7 @@ void WebServerDsp::setupRoutes() {
             dspEngine.setOutputPeq(target - 2, band, en, type, freq, gain, q, byp);
         }
         storageManager.markConfigChanged();
-        server.send(200, "application/json", "{\"status\":\"ok\"}");
+        sendOk();
     });
 
     // 8. Update Crossover HPF / LPF (Lengkap On/Off, Freq, Tipe, Slope)
@@ -342,7 +348,7 @@ void WebServerDsp::setupRoutes() {
             dspEngine.setOutputLpf(ch, en, freq, ft, slope);
         }
         storageManager.markConfigChanged();
-        server.send(200, "application/json", "{\"status\":\"ok\"}");
+        sendOk();
     });
 
     // 9. Quick Crossover (2-Way, 3-Way, 4-Way)
@@ -356,7 +362,7 @@ void WebServerDsp::setupRoutes() {
         storageManager.applyQuickCrossover(cfg, type);
         dspEngine.setConfig(cfg);
         storageManager.markConfigChanged();
-        server.send(200, "application/json", "{\"status\":\"ok\"}");
+        sendOk();
     });
 
     // 10. Update Limiter (Lengkap On/Off, Threshold, Attack, Release)
@@ -371,7 +377,7 @@ void WebServerDsp::setupRoutes() {
         float rel = doc["release_ms"] | 200.0f;
         dspEngine.setOutputLimiter(ch, en, th, att, rel);
         storageManager.markConfigChanged();
-        server.send(200, "application/json", "{\"status\":\"ok\"}");
+        sendOk();
     });
 
     // 11. Update Delay (Lengkap ms, unit, suhu udara)
@@ -385,7 +391,7 @@ void WebServerDsp::setupRoutes() {
         float temp = doc["temp_c"] | 20.0f;
         dspEngine.setOutputDelay(ch, d, unit, temp);
         storageManager.markConfigChanged();
-        server.send(200, "application/json", "{\"status\":\"ok\"}");
+        sendOk();
     });
 
     // 12. Daftar Lengkap Slot Preset (Slot 0..10)
@@ -424,7 +430,7 @@ void WebServerDsp::setupRoutes() {
         delay(25);
         dspEngine.setMasterMute(false);
         if (ok) {
-            server.send(200, "application/json", "{\"status\":\"ok\"}");
+            sendOk();
         } else {
             server.send(404, "application/json", "{\"status\":\"error\",\"msg\":\"Gagal memuat preset\"}");
         }
@@ -441,7 +447,7 @@ void WebServerDsp::setupRoutes() {
         delay(25);
         dspEngine.setMasterMute(false);
         if (ok) {
-            server.send(200, "application/json", "{\"status\":\"ok\"}");
+            sendOk();
         } else {
             server.send(500, "application/json", "{\"status\":\"error\",\"msg\":\"Gagal menyimpan preset\"}");
         }
@@ -452,11 +458,15 @@ void WebServerDsp::setupRoutes() {
         JsonDocument doc;
         deserializeJson(doc, server.arg("plain"));
         uint8_t slot = doc["slot"] | 1;
-        const char* name = doc["name"] | "Preset";
+        const char* name = doc["name"] | "";
+        if (!name[0]) {
+            server.send(400, "application/json", "{\"status\":\"error\",\"msg\":\"Nama kosong\"}");
+            return;
+        }
         if (storageManager.renamePreset(slot, name)) {
-            server.send(200, "application/json", "{\"status\":\"ok\"}");
+            sendOk();
         } else {
-            server.send(500, "application/json", "{\"status\":\"error\"}");
+            server.send(500, "application/json", "{\"status\":\"error\",\"msg\":\"Gagal ganti nama\"}");
         }
     });
 
@@ -465,32 +475,33 @@ void WebServerDsp::setupRoutes() {
         if (!server.hasArg("plain")) { server.send(400, "text/plain", "Missing body"); return; }
         JsonDocument doc;
         deserializeJson(doc, server.arg("plain"));
-        DspPreset cfg = dspEngine.getConfig();
+        SetupConfig su = dspEngine.getConfig().setup;
 
         if (doc.containsKey("wifi_ssid")) {
-            strncpy(cfg.setup.wifi_ssid, doc["wifi_ssid"], sizeof(cfg.setup.wifi_ssid) - 1);
+            strlcpy(su.wifi_ssid, doc["wifi_ssid"] | "", sizeof(su.wifi_ssid));
         }
         if (doc.containsKey("wifi_pass")) {
-            strncpy(cfg.setup.wifi_pass, doc["wifi_pass"], sizeof(cfg.setup.wifi_pass) - 1);
+            strlcpy(su.wifi_pass, doc["wifi_pass"] | "", sizeof(su.wifi_pass));
         }
         if (doc.containsKey("web_access")) {
-            cfg.setup.web_access = doc["web_access"];
+            su.web_access = doc["web_access"];
         }
-        uint8_t newWifiMode = cfg.setup.wifi_mode;
+        uint8_t newWifiMode = su.wifi_mode;
         bool wifiModeChanged = false;
         if (doc.containsKey("wifi_mode")) {
             newWifiMode = doc["wifi_mode"];
-            if (newWifiMode != cfg.setup.wifi_mode) {
-                cfg.setup.wifi_mode = newWifiMode;
+            if (newWifiMode > 2) newWifiMode = DSP_WIFI_AP;
+            if (newWifiMode != su.wifi_mode) {
+                su.wifi_mode = newWifiMode;
                 wifiModeChanged = true;
             }
         }
 
-        dspEngine.setConfig(cfg);
+        dspEngine.setSetup(su); // hanya setup, audio tidak terganggu
         storageManager.markConfigChanged();
         storageManager.saveCurrentImmediately();
 
-        server.send(200, "application/json", "{\"status\":\"ok\"}");
+        sendOk();
 
         if (wifiModeChanged) {
             webServerDsp.setWifiMode(newWifiMode);
@@ -499,9 +510,21 @@ void WebServerDsp::setupRoutes() {
 
     // 15. Factory Reset
     server.on("/api/factory_reset", HTTP_POST, []() {
+        // Wajib kode PIN yang sama dengan menu LCD (0000)
+        JsonDocument doc;
+        deserializeJson(doc, server.arg("plain"));
+        const char* code = doc["code"] | "";
+        if (strcmp(code, "0000") != 0) {
+            server.send(403, "application/json", "{\"status\":\"error\",\"msg\":\"Kode PIN salah\"}");
+            return;
+        }
         storageManager.factoryReset();
         dspEngine.setConfig(StorageManager::getFactoryPreset());
-        server.send(200, "application/json", "{\"status\":\"ok\"}");
+        // Reset dari web: WiFi tetap menyala agar halaman tidak putus; status di menu disamakan
+        SetupConfig su = dspEngine.getConfig().setup;
+        su.wifi_mode = webServerDsp.getWifiMode();
+        dspEngine.setSetup(su);
+        sendOk();
     });
 
     // Captive Portal Endpoints

@@ -16,292 +16,171 @@ const char INDEX_HTML[] PROGMEM = R"rawhtml(
 <title>DLMS S3 Audio DSP</title>
 <style>
 :root {
-  --bg-dark: #070b14;
-  --bg-card: #0e1726;
-  --bg-card-sub: #09101d;
-  --border-card: #17263c;
-  --border-light: #223755;
-  --cyan-accent: #00d2ff;
-  --cyan-glow: rgba(0, 210, 255, 0.25);
-  --cyan-dim: #0284c7;
-  --text-main: #f1f5f9;
-  --text-muted: #8494ab;
-  --green: #10b981;
-  --green-glow: rgba(16, 185, 129, 0.25);
-  --yellow: #f59e0b;
-  --red: #ef4444;
-  --red-dim: #7f1d1d;
-  --radius-sm: 6px;
-  --radius-md: 10px;
+  --bg: #070b14; --card: #0e1726; --sub: #0a121f; --line: #18273d; --line2: #24395a;
+  --cyan: #00d2ff; --cyan-dim: #0284c7; --glow: rgba(0,210,255,.25);
+  --text: #f1f5f9; --muted: #8494ab;
+  --green: #10b981; --yellow: #f59e0b; --red: #ef4444; --orange: #ff8c00; --violet: #b078ff;
+  --c0: #00d6be; --c1: #b078ff; --c2: #ff5a5a; --c3: #ffb400; --c4: #3cdc6e; --c5: #3caaff;
+  --r: 10px; --r-sm: 6px;
+  --text-main: var(--text); --text-muted: var(--muted); --cyan-accent: var(--cyan); --border-card: var(--line);
 }
 * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; -webkit-tap-highlight-color: transparent; }
-body { background: var(--bg-dark); color: var(--text-main); font-size: 13px; line-height: 1.4; padding-bottom: 50px; }
+body { background: var(--bg); color: var(--text); font-size: 13px; line-height: 1.4; padding-bottom: 40px; }
 
-/* HEADER */
-header {
-  background: #091222;
-  border-bottom: 1px solid var(--border-card);
-  padding: 10px 14px;
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  position: sticky;
-  top: 0;
-  z-index: 100;
-  box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+/* ---------- HEADER ---------- */
+header { position: sticky; top: 0; z-index: 100; background: linear-gradient(90deg, #0a2860, #4a1460); border-bottom: 1px solid var(--line2); box-shadow: 0 4px 16px rgba(0,0,0,.5); }
+.hdr { max-width: 1200px; margin: 0 auto; padding: 8px 12px; display: flex; align-items: center; gap: 10px; }
+.header-title { font-size: 15px; font-weight: 800; color: #fff; letter-spacing: .5px; white-space: nowrap; }
+.header-title span { color: var(--cyan); }
+.header-left { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.header-left::-webkit-scrollbar { display: none; }
+.badge { background: rgba(0,0,0,.3); color: #cbd5e1; padding: 3px 8px; border-radius: 20px; font-size: 11px; font-weight: 600; white-space: nowrap; border: 1px solid rgba(255,255,255,.08); }
+.badge.live { color: var(--green); border-color: var(--green); }
+.badge.mode { color: var(--cyan); border-color: var(--cyan-dim); cursor: pointer; }
+.btn-mute-all { background: rgba(239,68,68,.15); color: #fca5a5; border: 1px solid var(--red); padding: 7px 12px; border-radius: var(--r-sm); font-weight: 800; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.btn-mute-all.active { background: var(--red); color: #fff; box-shadow: 0 0 12px rgba(239,68,68,.6); }
+@media (max-width: 700px) {
+  .hdr { flex-wrap: wrap; row-gap: 6px; }
+  .header-title { flex: 1; }
+  .header-left { order: 3; flex-basis: 100%; }
 }
-.header-left { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.header-title { font-size: 14px; font-weight: 800; color: var(--cyan-accent); letter-spacing: 0.5px; text-transform: uppercase; }
-.badge { background: #132238; color: var(--text-muted); padding: 3px 8px; border-radius: 4px; font-size: 11px; font-weight: 600; display: inline-flex; align-items: center; gap: 4px; }
-.badge.live { color: var(--green); border: 1px solid var(--green); box-shadow: 0 0 6px var(--green-glow); }
-.badge.mode { color: var(--cyan-accent); border: 1px solid var(--cyan-dim); cursor: pointer; }
-.btn-mute-all {
-  background: #2b0d12;
-  color: var(--red);
-  border: 1px solid var(--red);
-  padding: 7px 14px;
-  border-radius: var(--radius-sm);
-  font-weight: 800;
-  font-size: 12px;
-  cursor: pointer;
-  transition: all 0.2s;
-  letter-spacing: 0.5px;
-}
-.btn-mute-all.active { background: var(--red); color: #fff; box-shadow: 0 0 12px rgba(239,68,68,0.6); }
 
-/* CONTAINER */
-.container { max-width: 1100px; margin: 10px auto; padding: 0 10px; display: flex; flex-direction: column; gap: 12px; }
-
-/* CARDS */
-.card { background: var(--bg-card); border: 1px solid var(--border-card); border-radius: var(--radius-md); padding: 14px; }
+/* ---------- LAYOUT ---------- */
+.container { max-width: 1200px; margin: 12px auto; padding: 0 12px; display: flex; flex-direction: column; gap: 12px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--r); padding: 14px; }
 .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px; }
-.card-title { font-size: 13px; font-weight: 800; color: var(--cyan-accent); text-transform: uppercase; letter-spacing: 0.5px; }
+.card-title { font-size: 13px; font-weight: 800; color: var(--cyan); text-transform: uppercase; letter-spacing: .5px; }
+.section-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; margin: 4px 0 8px; color: var(--muted); }
+.grid-2col, .grid-4col { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+@media (max-width: 600px) {
+  .container { padding: 0 8px; gap: 10px; margin-top: 8px; }
+  .card { padding: 10px; }
+  .grid-2col, .grid-4col { grid-template-columns: 1fr; }
+}
 
-/* VU METERS SECTION */
-.meters-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
-@media (max-width: 680px) { .meters-grid { grid-template-columns: repeat(3, 1fr); gap: 6px; } }
-@media (max-width: 380px) { .meters-grid { grid-template-columns: repeat(2, 1fr); gap: 6px; } }
-
-.meter-col { background: var(--bg-card-sub); border: 1px solid var(--border-card); border-radius: var(--radius-sm); padding: 8px 4px; text-align: center; }
-.meter-label { font-size: 10px; font-weight: 700; color: var(--text-muted); margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.meter-label.in { color: #38bdf8; }
-.meter-label.out { color: var(--cyan-accent); }
-.meter-bar-box { background: #040810; height: 95px; border-radius: 3px; position: relative; overflow: hidden; margin: 0 auto 6px; width: 22px; border: 1px solid #101c30; }
-.meter-bar-fill { position: absolute; bottom: 0; left: 0; right: 0; background: linear-gradient(to top, #059669 0%, #10b981 70%, #f59e0b 88%, #ef4444 100%); width: 100%; height: 0%; transition: height 0.05s ease-out; }
-.meter-val { font-size: 11px; font-weight: 700; font-family: monospace; color: var(--text-main); }
-.meter-badges { display: flex; justify-content: center; gap: 3px; margin-top: 4px; min-height: 14px; }
+/* ---------- METER: 6 kolom dalam 1 baris di semua layar ---------- */
+.meters-grid { display: flex; gap: 6px; }
+.meter-group { display: flex; gap: 6px; flex: 2; }
+.meter-group.outs { flex: 4; padding-left: 8px; border-left: 1px dashed var(--line2); }
+.meter-col { flex: 1; min-width: 0; background: var(--sub); border: 1px solid var(--line); border-top: 3px solid var(--ch, var(--cyan)); border-radius: var(--r-sm); padding: 6px 2px; text-align: center; }
+.meter-col.c0 { --ch: var(--c0); } .meter-col.c1 { --ch: var(--c1); } .meter-col.c2 { --ch: var(--c2); }
+.meter-col.c3 { --ch: var(--c3); } .meter-col.c4 { --ch: var(--c4); } .meter-col.c5 { --ch: var(--c5); }
+.meter-label { font-size: 11px; font-weight: 800; color: var(--ch, var(--cyan)); margin-bottom: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meter-bar-box { background: #040810; height: clamp(80px, 16vh, 150px); border-radius: 4px; position: relative; overflow: hidden; margin: 0 auto 5px; width: clamp(12px, 3vw, 24px); border: 1px solid #101c30; }
+.meter-bar-fill { position: absolute; bottom: 0; left: 0; right: 0; height: 0%; background: linear-gradient(to top, var(--ch, var(--green)) 0%, var(--ch, var(--green)) 65%, var(--yellow) 85%, var(--red) 100%); transition: height .05s ease-out; }
+.meter-val { font-size: 11px; font-weight: 700; font-family: monospace; color: var(--text); }
+.meter-badges { display: flex; justify-content: center; gap: 2px; margin-top: 3px; min-height: 13px; }
 .badge-mini { font-size: 8px; padding: 1px 3px; border-radius: 2px; font-weight: 800; }
 .badge-clip { background: var(--red); color: #fff; }
 .badge-lim { background: var(--yellow); color: #000; }
+@media (max-width: 600px) { .meter-label, .meter-val { font-size: 10px; } .meter-group.outs { padding-left: 6px; } .meters-grid, .meter-group { gap: 4px; } }
 
-/* NAV TABS */
-.nav-tabs { display: flex; gap: 6px; overflow-x: auto; -webkit-overflow-scrolling: touch; padding: 2px 2px 8px; scrollbar-width: none; }
-.nav-tabs::-webkit-scrollbar { display: none; }
-.tab-btn {
-  background: var(--bg-card);
-  border: 1px solid var(--border-card);
-  color: var(--text-muted);
-  padding: 8px 14px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  white-space: nowrap;
-  font-size: 12px;
-  font-weight: 600;
-  transition: all 0.15s;
-  flex-shrink: 0;
-}
+/* ---------- TABS ---------- */
+.nav-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.tab-btn { flex: 1 1 auto; background: var(--card); border: 1px solid var(--line); color: var(--muted); padding: 9px 12px; border-radius: var(--r-sm); cursor: pointer; white-space: nowrap; font-size: 12px; font-weight: 700; transition: all .15s; }
 .tab-btn:hover { color: #fff; border-color: var(--cyan-dim); }
-.tab-btn.active { background: var(--cyan-dim); color: #fff; border-color: var(--cyan-accent); box-shadow: 0 0 10px var(--cyan-glow); }
+.tab-btn.active { background: var(--cyan-dim); color: #fff; border-color: var(--cyan); box-shadow: 0 0 10px var(--glow); }
+@media (max-width: 600px) { .nav-tabs { display: grid; grid-template-columns: repeat(3, 1fr); } .tab-btn { padding: 9px 4px; font-size: 12px; } }
 
-/* GRID LAYOUTS */
-.grid-2col { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.grid-4col { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
-@media (max-width: 820px) { .grid-4col { grid-template-columns: 1fr 1fr; } }
-@media (max-width: 768px) { .grid-2col { grid-template-columns: 1fr; } }
-@media (max-width: 480px) { .grid-4col { grid-template-columns: 1fr; } }
-
-/* CHANNEL CARD & SUB BOX */
-.box-sub { background: var(--bg-card-sub); border: 1px solid var(--border-card); border-radius: var(--radius-sm); padding: 10px; margin-bottom: 8px; }
-.box-title { font-size: 12px; font-weight: 700; color: var(--cyan-accent); margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center; }
-
-/* CONTROL ROWS */
-.control-row { display: flex; justify-content: space-between; align-items: center; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,0.04); gap: 8px; }
+/* ---------- KOTAK & BARIS KONTROL ---------- */
+.box-sub { background: var(--sub); border: 1px solid var(--line); border-radius: var(--r-sm); padding: 10px 12px; }
+.box-title { font-size: 12px; font-weight: 800; color: var(--cyan); margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; gap: 6px; flex-wrap: wrap; }
+.control-row { display: flex; align-items: center; padding: 6px 0; border-bottom: 1px solid rgba(255,255,255,.04); gap: 8px; }
 .control-row:last-child { border-bottom: none; }
-.control-row label { color: var(--text-muted); font-size: 12px; flex-shrink: 0; min-width: 80px; }
-.control-val { font-family: monospace; font-weight: 700; color: var(--cyan-accent); min-width: 58px; text-align: right; font-size: 12px; flex-shrink: 0; }
+.control-row label { color: var(--muted); font-size: 12px; flex: 0 0 92px; }
+.control-row select, .control-row input[type=text], .control-row input[type=password] { flex: 1; min-width: 0; }
+.control-val { font-family: monospace; font-weight: 700; color: var(--cyan); min-width: 62px; text-align: right; font-size: 12px; flex-shrink: 0; }
+@media (max-width: 600px) { .control-row label { flex-basis: 74px; font-size: 11px; } .control-val { min-width: 54px; } }
 
-/* INPUTS, SLIDERS & BUTTONS */
-input[type=range] {
-  flex: 1;
-  margin: 0;
-  accent-color: var(--cyan-accent);
-  cursor: pointer;
-  min-height: 32px;
-  height: 32px;
-  touch-action: pan-y;
-  background: transparent;
-  -webkit-appearance: none;
-}
-input[type=range]::-webkit-slider-runnable-track {
-  height: 6px;
-  border-radius: 3px;
-  background: #0d1829;
-  border: 1px solid #1a2d4b;
-}
-input[type=range]::-webkit-slider-thumb {
-  -webkit-appearance: none;
-  width: 20px;
-  height: 20px;
-  border-radius: 50%;
-  background: var(--cyan-accent);
-  margin-top: -7px;
-  cursor: pointer;
-  box-shadow: 0 0 10px var(--cyan-glow);
-  border: 2px solid #ffffff;
-  transition: transform 0.1s ease;
-}
-input[type=range]:active::-webkit-slider-thumb {
-  transform: scale(1.18);
-  background: #ffffff;
-}
-select, input[type=text], input[type=number], input[type=password] {
-  background: #050a14;
-  border: 1px solid var(--border-light);
-  color: #fff;
-  padding: 6px 10px;
-  border-radius: var(--radius-sm);
-  font-size: 12px;
-  outline: none;
-  transition: border-color 0.2s;
-}
-select:focus, input:focus { border-color: var(--cyan-accent); }
+/* ---------- INPUT ---------- */
+input[type=range] { flex: 1; min-width: 0; margin: 0; accent-color: var(--cyan); cursor: pointer; height: 32px; touch-action: pan-y; background: transparent; -webkit-appearance: none; }
+input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 3px; background: #0d1829; border: 1px solid #1a2d4b; }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; border-radius: 50%; background: var(--cyan); margin-top: -8px; cursor: pointer; box-shadow: 0 0 10px var(--glow); border: 2px solid #fff; }
+input[type=range]:active::-webkit-slider-thumb { transform: scale(1.15); background: #fff; }
+select, input[type=text], input[type=number], input[type=password] { background: #050a14; border: 1px solid var(--line2); color: #fff; padding: 7px 10px; border-radius: var(--r-sm); font-size: 12px; outline: none; }
+input[type=number] { width: 74px; flex-shrink: 0; }
+select:focus, input:focus { border-color: var(--cyan); }
 select { cursor: pointer; }
 
-.btn-act {
-  background: #11233d;
-  border: 1px solid var(--border-light);
-  color: var(--text-main);
-  padding: 6px 12px;
-  border-radius: var(--radius-sm);
-  cursor: pointer;
-  font-size: 12px;
-  font-weight: 600;
-  transition: all 0.15s;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-}
-.btn-act:hover { background: var(--cyan-dim); color: #fff; border-color: var(--cyan-accent); }
-.btn-act:active { transform: scale(0.97); }
-.btn-act.cyan { background: var(--cyan-dim); border-color: var(--cyan-accent); color: #fff; }
+.btn-act { background: #11233d; border: 1px solid var(--line2); color: var(--text); padding: 7px 12px; border-radius: var(--r-sm); cursor: pointer; font-size: 12px; font-weight: 700; display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+.btn-act:hover { background: var(--cyan-dim); color: #fff; border-color: var(--cyan); }
+.btn-act:active { transform: scale(.97); }
+.btn-act.cyan { background: var(--cyan-dim); border-color: var(--cyan); color: #fff; }
 .btn-act.danger { background: #3b1117; border-color: var(--red); color: #fca5a5; }
 .btn-act.danger:hover { background: var(--red); color: #fff; }
-.btn-toggle {
-  background: #0f1c30;
-  border: 1px solid var(--border-light);
-  color: var(--text-muted);
-  padding: 4px 10px;
-  border-radius: 4px;
-  font-size: 11px;
-  font-weight: 700;
-  cursor: pointer;
-}
+.btn-toggle { background: #0f1c30; border: 1px solid var(--line2); color: var(--muted); padding: 5px 10px; border-radius: 20px; font-size: 11px; font-weight: 800; cursor: pointer; }
 .btn-toggle.active { background: var(--green); color: #000; border-color: var(--green); }
 .btn-toggle.muted { background: var(--red); color: #fff; border-color: var(--red); }
 .btn-toggle.invert { background: var(--yellow); color: #000; border-color: var(--yellow); }
 
-/* SVG CURVE */
-.graph-container { background: #030712; border: 1px solid var(--border-card); border-radius: var(--radius-sm); height: 190px; position: relative; margin-bottom: 12px; overflow: hidden; }
+/* ---------- GRAFIK & TOAST ---------- */
+.graph-container { background: #030712; border: 1px solid var(--line); border-radius: var(--r-sm); height: 200px; position: relative; margin-bottom: 12px; overflow: hidden; }
+@media (max-width: 600px) { .graph-container { height: 150px; } }
 svg.curve-svg { width: 100%; height: 100%; display: block; }
-
-/* TOAST NOTIFICATION */
-#toast {
-  position: fixed;
-  bottom: 16px;
-  right: 16px;
-  background: rgba(14, 23, 38, 0.95);
-  border: 1px solid var(--cyan-accent);
-  color: #fff;
-  padding: 10px 16px;
-  border-radius: var(--radius-sm);
-  font-weight: 600;
-  font-size: 12px;
-  box-shadow: 0 4px 20px rgba(0,0,0,0.7);
-  display: none;
-  z-index: 1000;
-  backdrop-filter: blur(8px);
-}
+#toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: rgba(14,23,38,.96); border: 1px solid var(--cyan); color: #fff; padding: 10px 16px; border-radius: 20px; font-weight: 700; font-size: 12px; box-shadow: 0 4px 20px rgba(0,0,0,.7); display: none; z-index: 1000; white-space: nowrap; max-width: 92vw; overflow: hidden; text-overflow: ellipsis; }
 </style>
 </head>
 <body>
 
 <header>
-  <div class="header-left">
-    <span class="header-title">DLMS S3 AUDIO DSP</span>
-    <span class="badge live" id="ws-badge">&#9679; LIVE</span>
-    <span class="badge" id="cpu-badge">CPU: 0%</span>
-    <span class="badge mode" id="mode-badge" onclick="switchModeQuick()">Mode 1: Stereo Pair</span>
-    <span class="badge" id="preset-badge">Slot 1</span>
-    <span class="badge" style="color:var(--cyan-accent); border:1px solid #1a365d;" title="WiFi SoftAP Password">Pass: 0987654321</span>
+  <div class="hdr">
+    <span class="header-title">DLMS <span>AUDIO DSP</span></span>
+    <div class="header-left">
+      <span class="badge live" id="ws-badge">&#9679; LIVE</span>
+      <span class="badge" id="cpu-badge">CPU: 0%</span>
+      <span class="badge mode" id="mode-badge" onclick="switchModeQuick()">Mode 1: Stereo Pair</span>
+      <span class="badge" id="preset-badge">Slot 1</span>
+    </div>
+    <button class="btn-mute-all" id="btn-master-mute" onclick="toggleMasterMute()">MUTE ALL</button>
   </div>
-  <button class="btn-mute-all" id="btn-master-mute" onclick="toggleMasterMute()">MUTE ALL</button>
 </header>
 
 <div class="container">
   <!-- 1. LIVE VU METERS CARD (RESPONSIVE) -->
   <div class="card">
     <div class="card-header">
-      <span class="card-title">Level Meter Telemetry (-60 s/d 0 dBFS)</span>
-      <span style="color:var(--text-muted); font-size:11px;" id="audio-spec-text">48 kHz / 32-bit I2S</span>
+      <span class="card-title">Level Meter</span>
+      <span style="color:var(--muted); font-size:11px;" id="audio-spec-text">dBFS &middot; 48 kHz / 32-bit</span>
     </div>
     <div class="meters-grid">
-      <div class="meter-col">
-        <div class="meter-label in">IN A</div>
-        <div class="meter-bar-box"><div class="meter-bar-fill" id="vu-in0"></div></div>
-        <div class="meter-val" id="val-in0">-60.0</div>
-        <div class="meter-badges"><span class="badge-mini badge-clip" id="clip-in0" style="display:none;">CLIP</span></div>
-      </div>
-      <div class="meter-col">
-        <div class="meter-label in">IN B</div>
-        <div class="meter-bar-box"><div class="meter-bar-fill" id="vu-in1"></div></div>
-        <div class="meter-val" id="val-in1">-60.0</div>
-        <div class="meter-badges"><span class="badge-mini badge-clip" id="clip-in1" style="display:none;">CLIP</span></div>
-      </div>
-      <div class="meter-col">
-        <div class="meter-label out" id="lbl-out0">OUT 1</div>
-        <div class="meter-bar-box"><div class="meter-bar-fill" id="vu-out0"></div></div>
-        <div class="meter-val" id="val-out0">-60.0</div>
-        <div class="meter-badges">
-          <span class="badge-mini badge-clip" id="clip-out0" style="display:none;">CLIP</span>
-          <span class="badge-mini badge-lim" id="lim-out0" style="display:none;">LIM</span>
+      <div class="meter-group">
+        <div class="meter-col c0">
+          <div class="meter-label">IN A</div>
+          <div class="meter-bar-box"><div class="meter-bar-fill" id="vu-in0"></div></div>
+          <div class="meter-val" id="val-in0">-60.0</div>
+          <div class="meter-badges"><span class="badge-mini badge-clip" id="clip-in0" style="display:none;">CLIP</span></div>
+        </div>
+        <div class="meter-col c1">
+          <div class="meter-label">IN B</div>
+          <div class="meter-bar-box"><div class="meter-bar-fill" id="vu-in1"></div></div>
+          <div class="meter-val" id="val-in1">-60.0</div>
+          <div class="meter-badges"><span class="badge-mini badge-clip" id="clip-in1" style="display:none;">CLIP</span></div>
         </div>
       </div>
-      <div class="meter-col">
-        <div class="meter-label out" id="lbl-out1">OUT 2</div>
-        <div class="meter-bar-box"><div class="meter-bar-fill" id="vu-out1"></div></div>
-        <div class="meter-val" id="val-out1">-60.0</div>
-        <div class="meter-badges">
-          <span class="badge-mini badge-clip" id="clip-out1" style="display:none;">CLIP</span>
-          <span class="badge-mini badge-lim" id="lim-out1" style="display:none;">LIM</span>
+      <div class="meter-group outs">
+        <div class="meter-col c2">
+          <div class="meter-label" id="lbl-out0">OUT 1</div>
+          <div class="meter-bar-box"><div class="meter-bar-fill" id="vu-out0"></div></div>
+          <div class="meter-val" id="val-out0">-60.0</div>
+          <div class="meter-badges"><span class="badge-mini badge-clip" id="clip-out0" style="display:none;">CLIP</span><span class="badge-mini badge-lim" id="lim-out0" style="display:none;">LIM</span></div>
         </div>
-      </div>
-      <div class="meter-col">
-        <div class="meter-label out" id="lbl-out2">OUT 3</div>
-        <div class="meter-bar-box"><div class="meter-bar-fill" id="vu-out2"></div></div>
-        <div class="meter-val" id="val-out2">-60.0</div>
-        <div class="meter-badges">
-          <span class="badge-mini badge-clip" id="clip-out2" style="display:none;">CLIP</span>
-          <span class="badge-mini badge-lim" id="lim-out2" style="display:none;">LIM</span>
+        <div class="meter-col c3">
+          <div class="meter-label" id="lbl-out1">OUT 2</div>
+          <div class="meter-bar-box"><div class="meter-bar-fill" id="vu-out1"></div></div>
+          <div class="meter-val" id="val-out1">-60.0</div>
+          <div class="meter-badges"><span class="badge-mini badge-clip" id="clip-out1" style="display:none;">CLIP</span><span class="badge-mini badge-lim" id="lim-out1" style="display:none;">LIM</span></div>
         </div>
-      </div>
-      <div class="meter-col">
-        <div class="meter-label out" id="lbl-out3">OUT 4</div>
-        <div class="meter-bar-box"><div class="meter-bar-fill" id="vu-out3"></div></div>
-        <div class="meter-val" id="val-out3">-60.0</div>
-        <div class="meter-badges">
-          <span class="badge-mini badge-clip" id="clip-out3" style="display:none;">CLIP</span>
-          <span class="badge-mini badge-lim" id="lim-out3" style="display:none;">LIM</span>
+        <div class="meter-col c4">
+          <div class="meter-label" id="lbl-out2">OUT 3</div>
+          <div class="meter-bar-box"><div class="meter-bar-fill" id="vu-out2"></div></div>
+          <div class="meter-val" id="val-out2">-60.0</div>
+          <div class="meter-badges"><span class="badge-mini badge-clip" id="clip-out2" style="display:none;">CLIP</span><span class="badge-mini badge-lim" id="lim-out2" style="display:none;">LIM</span></div>
+        </div>
+        <div class="meter-col c5">
+          <div class="meter-label" id="lbl-out3">OUT 4</div>
+          <div class="meter-bar-box"><div class="meter-bar-fill" id="vu-out3"></div></div>
+          <div class="meter-val" id="val-out3">-60.0</div>
+          <div class="meter-badges"><span class="badge-mini badge-clip" id="clip-out3" style="display:none;">CLIP</span><span class="badge-mini badge-lim" id="lim-out3" style="display:none;">LIM</span></div>
         </div>
       </div>
     </div>
@@ -309,23 +188,23 @@ svg.curve-svg { width: 100%; height: 100%; display: block; }
 
   <!-- NAVIGATION TABS -->
   <div class="nav-tabs">
-    <button class="tab-btn active" onclick="switchTab('tab-channels')">Channels & Routing</button>
-    <button class="tab-btn" onclick="switchTab('tab-xover')">Crossover (HPF/LPF)</button>
-    <button class="tab-btn" onclick="switchTab('tab-peq')">PEQ Equalizer</button>
-    <button class="tab-btn" onclick="switchTab('tab-dynamics')">Limiter & Delay</button>
-    <button class="tab-btn" onclick="switchTab('tab-presets')">Preset Manager</button>
-    <button class="tab-btn" onclick="switchTab('tab-setup')">Setup & WiFi</button>
+    <button class="tab-btn active" onclick="switchTab('tab-channels')">Kanal</button>
+    <button class="tab-btn" onclick="switchTab('tab-xover')">Crossover</button>
+    <button class="tab-btn" onclick="switchTab('tab-peq')">PEQ</button>
+    <button class="tab-btn" onclick="switchTab('tab-dynamics')">Limiter/Delay</button>
+    <button class="tab-btn" onclick="switchTab('tab-presets')">Preset</button>
+    <button class="tab-btn" onclick="switchTab('tab-setup')">Setup</button>
   </div>
 
   <!-- TAB 1: CHANNELS & ROUTING (GAINS, MUTES, POLARITY, ROUTING) -->
   <div class="card" id="tab-channels">
     <div class="card-header">
-      <span class="card-title">Input & Output Channel Strips</span>
+      <span class="card-title">Kanal &amp; Routing</span>
       <div style="font-size:11px; color:var(--text-muted);" id="chan-mode-info">Mode 1: Out 1-2 & Out 3-4 Terhubung</div>
     </div>
     
     <!-- Input Section -->
-    <div style="font-size:11px; font-weight:700; color:#38bdf8; text-transform:uppercase; margin-bottom:6px;">Inputs (Master Stereo / ADC)</div>
+    <div class="section-label" style="color:var(--c0);">Input</div>
     <div class="grid-2col" style="margin-bottom:14px;">
       <div class="box-sub">
         <div class="box-title">
@@ -352,14 +231,14 @@ svg.curve-svg { width: 100%; height: 100%; display: block; }
     </div>
 
     <!-- Output Section -->
-    <div style="font-size:11px; font-weight:700; color:var(--cyan-accent); text-transform:uppercase; margin-bottom:6px;">Outputs (Dual PCM5102 DAC)</div>
+    <div class="section-label" style="color:var(--c2);">Output</div>
     <div class="grid-2col" id="outputs-channel-container"></div>
   </div>
 
   <!-- TAB 2: CROSSOVER (HPF & LPF LENGKAP) -->
   <div class="card" id="tab-xover" style="display:none;">
     <div class="card-header">
-      <span class="card-title">Crossover Filters (HPF / LPF Cascade)</span>
+      <span class="card-title">Crossover</span>
       <div style="display:flex; gap:6px; flex-wrap:wrap;">
         <button class="btn-act" onclick="applyQuickXover(2)">Quick 2-Way</button>
         <button class="btn-act" onclick="applyQuickXover(3)">Quick 3-Way</button>
@@ -372,7 +251,7 @@ svg.curve-svg { width: 100%; height: 100%; display: block; }
   <!-- TAB 3: PEQ EQUALIZER -->
   <div class="card" id="tab-peq" style="display:none;">
     <div class="card-header">
-      <span class="card-title">Parametric Equalizer</span>
+      <span class="card-title">Equalizer (PEQ)</span>
       <div style="display:flex; align-items:center; gap:8px;">
         <label style="color:var(--text-muted); font-size:12px;">Pilih Kanal:</label>
         <select id="peq-target-sel" onchange="changePeqTarget(this.value)">
@@ -393,14 +272,14 @@ svg.curve-svg { width: 100%; height: 100%; display: block; }
 
   <!-- TAB 4: LIMITER & DELAY -->
   <div class="card" id="tab-dynamics" style="display:none;">
-    <div class="card-header"><span class="card-title">Output Limiter & Time Alignment Delay</span></div>
+    <div class="card-header"><span class="card-title">Limiter &amp; Delay</span></div>
     <div class="grid-2col" id="dynamics-container"></div>
   </div>
 
   <!-- TAB 5: PRESET MANAGER -->
   <div class="card" id="tab-presets" style="display:none;">
     <div class="card-header">
-      <span class="card-title">Flash LittleFS Presets</span>
+      <span class="card-title">Preset</span>
       <button class="btn-act danger" onclick="confirmFactoryReset()">Factory Reset</button>
     </div>
     <div id="preset-list" style="display:flex; flex-direction:column; gap:8px;"></div>
@@ -408,7 +287,7 @@ svg.curve-svg { width: 100%; height: 100%; display: block; }
 
   <!-- TAB 6: SETUP & WIFI -->
   <div class="card" id="tab-setup" style="display:none;">
-    <div class="card-header"><span class="card-title">Pengaturan Sistem & Jaringan WiFi</span></div>
+    <div class="card-header"><span class="card-title">Setup &amp; WiFi</span></div>
     
     <div class="grid-2col">
       <div class="box-sub">
@@ -480,56 +359,59 @@ let isUserEditing = false;
 let configSyncTimer = null;
 let meterPollTimer = null;
 
-// Throttling manager for smooth 60 FPS slider dragging without network congestion
+// Kirim perubahan slider dengan aman: maksimal 1 request per kunci sedang berjalan,
+// nilai TERAKHIR selalu terkirim (latest-wins), jeda minimal antar kirim = delayMs.
+let pendingPosts = 0;
+let lastPostTime = 0;
 const throttlers = {};
 function postThrottled(key, endpoint, payloadFn, delayMs = 60) {
-  if (!throttlers[key]) {
-    throttlers[key] = {
-      timer: null,
-      inFlight: false,
-      pending: false,
-      payloadFn: payloadFn
-    };
-  }
-  const th = throttlers[key];
+  const th = throttlers[key] || (throttlers[key] = { busy: false, dirty: false, lastSent: 0, timer: null });
   th.payloadFn = payloadFn;
+  th.dirty = true;
+  pump();
 
-  function sendReq() {
-    if (th.inFlight) {
-      th.pending = true;
+  function pump() {
+    if (th.busy || th.timer || !th.dirty) return;
+    const wait = th.lastSent + delayMs - Date.now();
+    if (wait > 0) {
+      th.timer = setTimeout(() => { th.timer = null; pump(); }, wait);
       return;
     }
-    th.inFlight = true;
-    th.pending = false;
-    const data = th.payloadFn();
-
-    fetch(endpoint, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
-    })
-    .then(r => r.json())
-    .catch(e => console.warn(e))
-    .finally(() => {
-      th.inFlight = false;
-      if (th.pending) {
-        th.pending = false;
-        th.timer = setTimeout(sendReq, delayMs);
-      }
-    });
+    th.dirty = false;
+    th.busy = true;
+    th.lastSent = Date.now();
+    postJson(endpoint, th.payloadFn()).finally(() => { th.busy = false; pump(); });
   }
+}
 
-  if (!th.inFlight && !th.timer) {
-    sendReq();
-  } else {
-    th.pending = true;
-    if (!th.timer) {
-      th.timer = setTimeout(() => {
-        th.timer = null;
-        sendReq();
-      }, delayMs);
-    }
-  }
+// Semua POST lewat sini: hitung request yang sedang jalan & catat versi config dari server
+function postJson(endpoint, payload) {
+  pendingPosts++;
+  lastPostTime = Date.now();
+  return fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload)
+  })
+  .then(r => r.json())
+  .then(res => {
+    if (res && res.ver !== undefined) lastConfigVer = res.ver; // perubahan dari web sendiri: tidak perlu reload
+    // Mode Pair: server ikut mengubah kanal pasangan -> sinkronkan sekali setelah selesai edit
+    if (currentConfig && currentConfig.setup.out_mode === 0) scheduleQuietSync();
+    return res;
+  })
+  .catch(e => { console.warn(e); return null; })
+  .finally(() => { pendingPosts--; lastPostTime = Date.now(); });
+}
+
+let quietSyncTimer = null;
+function scheduleQuietSync() {
+  if (quietSyncTimer) clearTimeout(quietSyncTimer);
+  quietSyncTimer = setTimeout(() => {
+    quietSyncTimer = null;
+    if (isUserEditing || pendingPosts > 0) { scheduleQuietSync(); return; }
+    fetchConfig();
+  }, 700);
 }
 
 function scheduleConfigSync() {
@@ -539,6 +421,10 @@ function scheduleConfigSync() {
     fetchConfig();
   }, 150);
 }
+
+// Slider frekuensi logaritmik: posisi 0..1000 <-> 20 Hz..20 kHz (oktaf sama lebar)
+function f2s(f) { return Math.round(Math.log(Math.max(20, Math.min(20000, f)) / 20) / Math.log(1000) * 1000); }
+function s2f(v) { return Math.round(20 * Math.pow(1000, v / 1000)); }
 
 function initLiveTelemetry() {
   fetchConfig();
@@ -601,10 +487,13 @@ function updateMeters(m) {
   if (m.ver !== undefined) {
     if (lastConfigVer === -1) {
       lastConfigVer = m.ver;
-    } else if (m.ver !== lastConfigVer) {
+    } else if (m.ver !== lastConfigVer && pendingPosts === 0 && Date.now() - lastPostTime > 400) {
+      // Versi berubah tanpa ada kiriman dari web ini = diubah dari LCD / perangkat lain
       lastConfigVer = m.ver;
       if (!isUserEditing) {
         scheduleConfigSync();
+      } else {
+        scheduleQuietSync();
       }
     }
   }
@@ -643,6 +532,7 @@ function fetchConfig() {
   fetch('/api/config')
     .then(r => r.json())
     .then(data => {
+      if (isUserEditing) { scheduleQuietSync(); return; } // jangan ganggu slider yang sedang digeser
       currentConfig = data;
       renderAll();
     })
@@ -650,13 +540,9 @@ function fetchConfig() {
 }
 
 function sendPost(endpoint, payload, callback) {
-  fetch(endpoint, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(payload)
-  }).then(r => r.json()).then(res => {
-    if (callback) callback(res);
-  }).catch(e => console.warn(e));
+  postJson(endpoint, payload).then(res => {
+    if (res && callback) callback(res);
+  });
 }
 
 function switchTab(tabId) {
@@ -765,6 +651,9 @@ function togglePolarity(ch) {
   });
 }
 
+// Nama tambahan hanya bila berbeda dari "OUT n" (hindari "OUT 1 (OUT 1)")
+function chName(ch, idx) { return (ch.name && ch.name !== `OUT ${idx + 1}`) ? `&middot; ${ch.name}` : ''; }
+
 function renderOutputChannelCards() {
   const cont = document.getElementById('outputs-channel-container');
   if (!cont || !currentConfig) return;
@@ -777,7 +666,7 @@ function renderOutputChannelCards() {
     html += `
       <div class="box-sub">
         <div class="box-title">
-          <span>OUT ${idx + 1} (${ch.name}) ${pairNote}</span>
+          <span>OUT ${idx + 1} ${chName(ch, idx)} ${pairNote}</span>
           <div style="display:flex; gap:4px;">
             <button class="btn-toggle ${ch.polarity_invert ? 'invert' : ''}" onclick="togglePolarity(${idx})">${ch.polarity_invert ? '180° INV' : '0° NORM'}</button>
             <button class="btn-toggle ${ch.mute ? 'muted' : ''}" onclick="toggleChannelMute('out', ${idx})">${ch.mute ? 'MUTED' : 'MUTE'}</button>
@@ -828,7 +717,7 @@ function renderXover() {
   currentConfig.out.forEach((ch, idx) => {
     html += `
       <div class="box-sub">
-        <div class="box-title">OUT ${idx + 1} (${ch.name})</div>
+        <div class="box-title">OUT ${idx + 1} ${chName(ch, idx)}</div>
         
         <!-- HPF -->
         <div style="background:#050912; border:1px solid #142034; border-radius:4px; padding:8px; margin-bottom:8px;">
@@ -838,7 +727,7 @@ function renderXover() {
           </div>
           <div class="control-row">
             <label>Frekuensi</label>
-            <input type="range" id="xover-rng-hpf-${idx}" min="20" max="20000" value="${ch.hpf.freq}" oninput="updateXoverVal(${idx}, 'hpf', 'freq', this.value)">
+            <input type="range" id="xover-rng-hpf-${idx}" min="0" max="1000" step="1" value="${f2s(ch.hpf.freq)}" oninput="updateXoverVal(${idx}, 'hpf', 'freq', s2f(this.value))">
             <input type="number" id="xover-num-hpf-${idx}" min="20" max="20000" value="${Math.round(ch.hpf.freq)}" style="width:70px;" onchange="updateXoverVal(${idx}, 'hpf', 'freq', this.value)">
           </div>
           <div class="control-row">
@@ -863,7 +752,7 @@ function renderXover() {
           </div>
           <div class="control-row">
             <label>Frekuensi</label>
-            <input type="range" id="xover-rng-lpf-${idx}" min="20" max="20000" value="${ch.lpf.freq}" oninput="updateXoverVal(${idx}, 'lpf', 'freq', this.value)">
+            <input type="range" id="xover-rng-lpf-${idx}" min="0" max="1000" step="1" value="${f2s(ch.lpf.freq)}" oninput="updateXoverVal(${idx}, 'lpf', 'freq', s2f(this.value))">
             <input type="number" id="xover-num-lpf-${idx}" min="20" max="20000" value="${Math.round(ch.lpf.freq)}" style="width:70px;" onchange="updateXoverVal(${idx}, 'lpf', 'freq', this.value)">
           </div>
           <div class="control-row">
@@ -901,7 +790,7 @@ function updateXoverVal(ch, type, prop, val) {
     const inp = document.getElementById(`xover-num-${type}-${ch}`);
     const rng = document.getElementById(`xover-rng-${type}-${ch}`);
     if (inp && inp.value != Math.round(val)) inp.value = Math.round(val);
-    if (rng && rng.value != val) rng.value = val;
+    if (rng && rng.value != f2s(val)) rng.value = f2s(val);
   }
   postThrottled(`xover_${ch}_${type}`, '/api/xover', () => ({
     channel: ch,
@@ -967,7 +856,8 @@ function renderPeqControls() {
   const cont = document.getElementById('peq-bands-container');
   if (!cont || !currentConfig) return;
   const bands = (currentTarget < 2) ? currentConfig.in[currentTarget].peq : currentConfig.out[currentTarget - 2].peq;
-  const types = ['Peaking', 'Low Shelf', 'High Shelf', 'Notch'];
+  // Pilihan tipe: Peaking, Low Shelf, Notch (High Shelf dihapus; band lama bertipe High Shelf tetap ditampilkan)
+  const typeOpts = (cur) => [[0, 'Peaking'], [1, 'Low Shelf'], [3, 'Notch']].concat(cur === 2 ? [[2, 'High Shelf (lama)']] : []);
 
   let html = '<div class="grid-2col">';
   bands.forEach((b, idx) => {
@@ -983,12 +873,12 @@ function renderPeqControls() {
         <div class="control-row">
           <label>Tipe Filter</label>
           <select onchange="updatePeqVal(${idx}, 'type', this.value)" style="flex:1;">
-            ${types.map((t, ti) => `<option value="${ti}" ${b.type===ti?'selected':''}>${t}</option>`).join('')}
+            ${typeOpts(b.type).map(([v, t]) => `<option value="${v}" ${b.type===v?'selected':''}>${t}</option>`).join('')}
           </select>
         </div>
         <div class="control-row">
           <label>Frekuensi</label>
-          <input type="range" id="peq-rng-freq-${idx}" min="20" max="20000" value="${b.freq}" oninput="updatePeqVal(${idx}, 'freq', this.value)">
+          <input type="range" id="peq-rng-freq-${idx}" min="0" max="1000" step="1" value="${f2s(b.freq)}" oninput="updatePeqVal(${idx}, 'freq', s2f(this.value))">
           <input type="number" id="peq-num-freq-${idx}" min="20" max="20000" value="${Math.round(b.freq)}" style="width:70px;" onchange="updatePeqVal(${idx}, 'freq', this.value)">
         </div>
         <div class="control-row">
@@ -1030,7 +920,7 @@ function updatePeqVal(bIdx, prop, val) {
     const inp = document.getElementById(`peq-num-freq-${bIdx}`);
     const rng = document.getElementById(`peq-rng-freq-${bIdx}`);
     if (inp && inp.value != Math.round(val)) inp.value = Math.round(val);
-    if (rng && rng.value != val) rng.value = val;
+    if (rng && rng.value != f2s(val)) rng.value = f2s(val);
   } else if (prop === 'q') {
     const lbl = document.getElementById(`peq-lbl-q-${bIdx}`);
     if (lbl) lbl.innerText = val.toFixed(1);
@@ -1058,7 +948,7 @@ function renderDynamics() {
 
     html += `
       <div class="box-sub">
-        <div class="box-title">OUT ${idx + 1} (${ch.name})</div>
+        <div class="box-title">OUT ${idx + 1} ${chName(ch, idx)}</div>
         
         <!-- Limiter -->
         <div style="background:#050912; border:1px solid #142034; border-radius:4px; padding:8px; margin-bottom:8px;">
@@ -1174,7 +1064,7 @@ function renderPresets() {
           <div class="box-sub" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; border-color:${isCur ? 'var(--cyan-accent)' : 'var(--border-card)'};">
             <div style="display:flex; align-items:center; gap:8px;">
               <span style="font-weight:800; color:${isCur ? 'var(--cyan-accent)' : 'var(--text-main)'}; font-size:13px;">Slot ${p.slot}</span>
-              <input type="text" id="p-name-${p.slot}" value="${p.name}" ${p.is_factory ? 'disabled' : ''} style="width:140px; font-weight:600;">
+              <input type="text" id="p-name-${p.slot}" value="${escAttr(p.name)}" maxlength="12" ${p.is_factory ? 'disabled' : ''} style="width:140px; font-weight:600;" onkeydown="if(event.key==='Enter') renamePresetSlot(${p.slot})">
               ${isCur ? '<span class="badge" style="color:var(--cyan-accent); border:1px solid var(--cyan-accent);">ACTIVE</span>' : ''}
               ${p.is_factory ? '<span class="badge">READ ONLY</span>' : ''}
             </div>
@@ -1214,25 +1104,36 @@ function savePresetSlot(s) {
   });
 }
 
+// Aman untuk atribut HTML (nama preset bisa berisi tanda kutip)
+function escAttr(t) { return String(t).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+
 function renamePresetSlot(s) {
   const el = document.getElementById(`p-name-${s}`);
   if (!el) return;
-  const newName = el.value.trim();
+  const newName = el.value.trim().slice(0, 12);
+  if (!newName) { showToast('Nama tidak boleh kosong'); return; }
   sendPost('/api/preset/rename', { slot: s, name: newName }, res => {
     if (res.status === 'ok') {
-      showToast(`Slot ${s} diubah ke "${newName}"`);
+      showToast(`Slot ${s} diganti nama: ${newName}`);
+      renderPresets();
       setTimeout(fetchConfig, 300);
+    } else {
+      showToast(res.msg || 'Gagal ganti nama');
     }
   });
 }
 
 function confirmFactoryReset() {
-  if (confirm("Reset SEMUA pengaturan DSP dan preset pengguna ke pengaturan pabrik?")) {
-    sendPost('/api/factory_reset', {}, () => {
+  const code = prompt("Reset SEMUA pengaturan ke pabrik.\nMasukkan kode PIN 4 digit:");
+  if (code === null) return;
+  sendPost('/api/factory_reset', { code: code.trim() }, (res) => {
+    if (res.status === 'ok') {
       showToast("Factory Reset Selesai!");
       setTimeout(fetchConfig, 500);
-    });
-  }
+    } else {
+      showToast("Kode PIN salah!");
+    }
+  });
 }
 
 /* WIFI SETUP */
@@ -1241,7 +1142,9 @@ function saveWifiSetup() {
   const ssid = document.getElementById('inp-wifi-ssid').value.trim();
   const pass = document.getElementById('inp-wifi-pass').value.trim();
 
-  sendPost('/api/setup', { wifi_mode: mode, wifi_ssid: ssid, wifi_pass: pass }, () => {
+  const body = { wifi_mode: mode, wifi_ssid: ssid };
+  if (pass.length > 0) body.wifi_pass = pass; // kosong = password lama tetap dipakai
+  sendPost('/api/setup', body, () => {
     showToast("Pengaturan WiFi Diterapkan!");
   });
 }

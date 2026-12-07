@@ -3,6 +3,9 @@
 #include <math.h>
 #include <string.h>
 
+// Arduino default -Os; jalur audio real-time dikompilasi -O2 agar loop DSP lebih cepat
+#pragma GCC optimize ("O2")
+
 DspEngine dspEngine;
 
 DspEngine::DspEngine()
@@ -169,7 +172,7 @@ void DspEngine::init(uint32_t sample_rate) {
     _config.setup.hold_time_ms = 1000;
     _config.setup.auto_lock_screen = false;
     _config.setup.mute_on_boot = false;
-    _config.setup.wifi_mode = DSP_WIFI_AP;
+    _config.setup.wifi_mode = DSP_WIFI_OFF; // default mati (lihat WebServerDsp::begin)
     _config.setup.web_access = WEB_ACCESS_FULL;
     strncpy(_config.setup.wifi_ssid, "DLMS-DSP-SHAWIR", sizeof(_config.setup.wifi_ssid));
     strncpy(_config.setup.wifi_pass, "0987654321", sizeof(_config.setup.wifi_pass));
@@ -456,6 +459,29 @@ void DspEngine::setMasterMute(bool mute) {
     portEXIT_CRITICAL(&_paramMux);
 }
 
+void DspEngine::setSetup(const SetupConfig& setup) {
+    portENTER_CRITICAL(&_paramMux);
+    _config.setup = setup;
+    _configVersion++;
+    portEXIT_CRITICAL(&_paramMux);
+}
+
+void DspEngine::setOutMode(uint8_t mode) {
+    portENTER_CRITICAL(&_paramMux);
+    _config.setup.out_mode = (mode > 1) ? 1 : mode;
+    _configVersion++;
+    portEXIT_CRITICAL(&_paramMux);
+}
+
+void DspEngine::setPresetName(const char* name) {
+    if (!name) return;
+    portENTER_CRITICAL(&_paramMux);
+    strncpy(_config.name, name, sizeof(_config.name) - 1);
+    _config.name[sizeof(_config.name) - 1] = '\0';
+    _configVersion++;
+    portEXIT_CRITICAL(&_paramMux);
+}
+
 void DspEngine::setTestSignal(bool enabled, uint8_t type, float freq, float level_db, int8_t target_ch) {
     portENTER_CRITICAL(&_paramMux);
     _testSignalEnabled = enabled;
@@ -601,7 +627,10 @@ void DspEngine::processBlock(const int32_t* in_pcm, int32_t* out1_pcm, int32_t* 
     float out_peak[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float out_sq_sum[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
-    if (frame_count > 0 && in_pcm) {
+    if (frame_count > AUDIO_BLOCK_FRAMES) frame_count = AUDIO_BLOCK_FRAMES;
+    const int n = (int)frame_count;
+
+    if (n > 0 && in_pcm) {
         _lastRawInA = in_pcm[0];
         _lastRawInB = in_pcm[1];
     }
@@ -610,38 +639,43 @@ void DspEngine::processBlock(const int32_t* in_pcm, int32_t* out1_pcm, int32_t* 
     const float INT32_TO_FLOAT = 1.0f / 2147483648.0f;
     const float FLOAT_TO_INT32 = 2147418112.0f; // 32767.0f * 65536.0f (exact representation in float, zero overflow)
 
-    for (size_t n = 0; n < frame_count; n++) {
-        // 1. Baca Input A dan Input B dari frame interleaved
-        float s_inA = (float)in_pcm[n * 2 + 0] * INT32_TO_FLOAT;
-        float s_inB = (float)in_pcm[n * 2 + 1] * INT32_TO_FLOAT;
+    // Semua tahap diproses per BLOK (bukan per sampel): koefisien filter tetap di register,
+    // tahap yang tidak aktif dilewati sekali per blok, bukan 32x.
+    float inBuf[2][AUDIO_BLOCK_FRAMES];
 
-        // Ramp smooth input gains
-        _inGainLinear[0] += (_inTargetGainLinear[0] - _inGainLinear[0]) * _gainRampStep;
-        _inGainLinear[1] += (_inTargetGainLinear[1] - _inGainLinear[1]) * _gainRampStep;
+    // 1. Input: konversi + gain ramp + PEQ input (4 band)
+    for (int c = 0; c < 2; c++) {
+        float* x = inBuf[c];
+        float g = _inGainLinear[c];
+        const float tgt = _inTargetGainLinear[c];
+        const float k = _gainRampStep;
+        for (int i = 0; i < n; i++) {
+            g += (tgt - g) * k;
+            x[i] = (float)in_pcm[i * 2 + c] * INT32_TO_FLOAT * g;
+        }
+        _inGainLinear[c] = g;
 
-        s_inA *= _inGainLinear[0];
-        s_inB *= _inGainLinear[1];
-
-        // 2. Input PEQ (4 band per input) — only run active, non-passthrough bands
         for (int b = 0; b < 4; b++) {
-            if (!_inPeq[0][b].isPassthrough()) s_inA = _inPeq[0][b].process(s_inA);
-            if (!_inPeq[1][b].isPassthrough()) s_inB = _inPeq[1][b].process(s_inB);
+            if (!_inPeq[c][b].isPassthrough()) _inPeq[c][b].processBlock(x, n);
         }
 
-        // Akumulasi input meter
-        float abs_inA = fabsf(s_inA);
-        float abs_inB = fabsf(s_inB);
-        if (abs_inA > in_peak[0]) in_peak[0] = abs_inA;
-        if (abs_inB > in_peak[1]) in_peak[1] = abs_inB;
-        in_sq_sum[0] += s_inA * s_inA;
-        in_sq_sum[1] += s_inB * s_inB;
+        float pk = 0.0f, sq = 0.0f;
+        for (int i = 0; i < n; i++) {
+            float a = fabsf(x[i]);
+            if (a > pk) pk = a;
+            sq += x[i] * x[i];
+        }
+        in_peak[c] = pk;
+        in_sq_sum[c] = sq;
+    }
 
-        // 3. Test Tone Generator (bila aktif)
-        float test_val = 0.0f;
-        if (_testSignalEnabled) {
+    // 2. Test Tone Generator (bila aktif)
+    float toneBuf[AUDIO_BLOCK_FRAMES];
+    const bool testOn = _testSignalEnabled;
+    if (testOn) {
+        for (int i = 0; i < n; i++) {
             if (_testSignalType == 0) {
-                // Sine wave
-                test_val = sinf(_sinePhase) * _testSignalLinear;
+                toneBuf[i] = sinf(_sinePhase) * _testSignalLinear;
                 _sinePhase += 2.0f * (float)M_PI * _testSignalFreq / (float)_sampleRate;
                 if (_sinePhase >= 2.0f * (float)M_PI) _sinePhase -= 2.0f * (float)M_PI;
             } else {
@@ -650,154 +684,138 @@ void DspEngine::processBlock(const int32_t* in_pcm, int32_t* out1_pcm, int32_t* 
                 _pinkB0 = 0.99886f * _pinkB0 + white * 0.0555179f;
                 _pinkB1 = 0.99332f * _pinkB1 + white * 0.0750759f;
                 _pinkB2 = 0.96900f * _pinkB2 + white * 0.1538520f;
-                test_val = (_pinkB0 + _pinkB1 + _pinkB2 + white * 0.5362f) * 0.11f * _testSignalLinear;
+                toneBuf[i] = (_pinkB0 + _pinkB1 + _pinkB2 + white * 0.5362f) * 0.11f * _testSignalLinear;
+            }
+        }
+    }
+
+    // 3. Proses 4 Kanal Output
+    for (int ch = 0; ch < 4; ch++) {
+        float s[AUDIO_BLOCK_FRAMES];
+        int32_t* dst = (ch < 2) ? out1_pcm : out2_pcm;
+        const int slot = ch & 1;
+
+        if (testOn && (_testSignalTarget == -1 || _testSignalTarget == ch)) {
+            memcpy(s, toneBuf, n * sizeof(float));
+        } else {
+            // Routing matrix 2x4 — ROUTING_OFF = channel tidak aktif
+            switch (_config.out[ch].source) {
+                case ROUTING_IN_A:   memcpy(s, inBuf[0], n * sizeof(float)); break;
+                case ROUTING_IN_B:   memcpy(s, inBuf[1], n * sizeof(float)); break;
+                case ROUTING_SUM_AB:
+                    for (int i = 0; i < n; i++) s[i] = (inBuf[0][i] + inBuf[1][i]) * 0.5f;
+                    break;
+                case ROUTING_OFF:
+                default:
+                    // Channel OFF — skip semua DSP, output 0
+                    for (int i = 0; i < n; i++) dst[i * 2 + slot] = 0;
+                    continue;
             }
         }
 
-        // 4. Proses 4 Kanal Output
-        float out_samples[4];
+        // Crossover HPF/LPF + Output PEQ (8 band) — hanya filter aktif
+        if (_outHpf[ch].activeCount > 0) _outHpf[ch].processBlock(s, n);
+        if (_outLpf[ch].activeCount > 0) _outLpf[ch].processBlock(s, n);
+        for (int b = 0; b < 8; b++) {
+            if (!_outPeq[ch][b].isPassthrough()) _outPeq[ch][b].processBlock(s, n);
+        }
 
-        for (int ch = 0; ch < 4; ch++) {
-            float s = 0.0f;
+        // State per kanal disalin ke variabel lokal (register) selama loop sampel
+        float pgain = _polarityGain[ch];
+        const float ptgt = _polarityTarget[ch];
+        float ogain = _outGainLinear[ch];
+        const float ogtgt = _outTargetGainLinear[ch];
+        const float k = _gainRampStep;
 
-            // Jika generator aktif untuk channel ini, injeksikan
-            if (_testSignalEnabled && (_testSignalTarget == -1 || _testSignalTarget == ch)) {
-                s = test_val;
-            } else {
-                // Routing matrix 2x4 — ROUTING_OFF = channel tidak aktif
-                switch (_config.out[ch].source) {
-                    case ROUTING_IN_A:   s = s_inA; break;
-                    case ROUTING_IN_B:   s = s_inB; break;
-                    case ROUTING_SUM_AB: s = (s_inA + s_inB) * 0.5f; break;
-                    case ROUTING_OFF:
-                    default:
-                        // Channel OFF — skip semua DSP, output 0
-                        out_samples[ch] = 0.0f;
-                        out_peak[ch] = 0.0f;
-                        continue;
+        float* dbuf = _delayBuffer[ch];
+        const uint32_t dsize = _delayBufferSize;
+        uint32_t widx = _delayWriteIdx[ch];
+        float d_samp = _delayTargetSamples[ch];
+        if (d_samp > (float)(dsize - 4)) d_samp = (float)(dsize - 4);
+        const bool useDelay = dbuf && d_samp > 0.5f;
+        const uint32_t d_int = (uint32_t)d_samp;
+        const float frac = d_samp - (float)d_int;
+
+        const bool limOn = _config.out[ch].limiter.enabled;
+        float* look = _limiterLookahead[ch];
+        uint8_t l_idx = _limiterLookaheadIdx[ch];
+        float env = _limiterEnvelope[ch];
+        const float thr = _limiterThresholdLinear[ch];
+        const float rel = _limiterReleaseCoeff[ch];
+        float minGr = _limiterMinGr[ch];
+
+        float pk = 0.0f, sq = 0.0f;
+
+        for (int i = 0; i < n; i++) {
+            float v = s[i];
+
+            // Polarity crossfade (anti-klik)
+            pgain += (ptgt - pgain) * 0.05f;
+            v *= pgain;
+
+            // Delay Line — selalu merekam agar perubahan delay mulus
+            if (dbuf) {
+                dbuf[widx] = v;
+                if (useDelay) {
+                    // Baca d_samp sampel ke belakang dengan interpolasi linear
+                    uint32_t r0 = (widx >= d_int) ? (widx - d_int) : (widx + dsize - d_int);
+                    uint32_t r1 = (r0 == 0) ? (dsize - 1) : (r0 - 1);
+                    v = dbuf[r0] * (1.0f - frac) + dbuf[r1] * frac;
                 }
+                if (++widx >= dsize) widx = 0;
             }
 
-            // Crossover HPF — hanya jika ada filter aktif
-            if (_outHpf[ch].activeCount > 0) s = _outHpf[ch].process(s);
+            // Output Gain dengan Ramp Smoothing
+            ogain += (ogtgt - ogain) * k;
+            v *= ogain;
 
-            // Crossover LPF — hanya jika ada filter aktif
-            if (_outLpf[ch].activeCount > 0) s = _outLpf[ch].process(s);
+            // Limiter (Peak Envelope + Lookahead + Release eksponensial)
+            if (limOn) {
+                float delayed = look[l_idx];
+                look[l_idx] = v;
+                l_idx = (l_idx + 1) & (LIMITER_LOOKAHEAD - 1);
 
-            // Output PEQ (8 band) — skip band yang passthrough
-            for (int b = 0; b < 8; b++) {
-                if (!_outPeq[ch][b].isPassthrough()) {
-                    s = _outPeq[ch][b].process(s);
-                }
-            }
+                float a = fabsf(v);
+                if (a > env) env = a;
+                else env *= rel;
 
-            // Polarity inversion — skip crossfade jika sudah settled
-            float ptgt = _polarityTarget[ch];
-            float pgain = _polarityGain[ch];
-            if (fabsf(pgain - ptgt) > 0.001f) {
-                pgain += (ptgt - pgain) * 0.05f;
-                _polarityGain[ch] = pgain;
-            } else {
-                pgain = ptgt;
-                _polarityGain[ch] = ptgt;
-            }
-            s *= pgain;
-
-            // Delay Line — continuous ring recording untuk transisi mulus bebas static noise
-            if (_delayBuffer[ch]) {
-                uint32_t widx = _delayWriteIdx[ch];
-                _delayBuffer[ch][widx] = s;
-                _delayWriteIdx[ch] = (widx + 1) % _delayBufferSize;
-
-                float d_samp = _delayTargetSamples[ch];
-                if (d_samp > 0.5f) {
-                    if (d_samp > (float)(_delayBufferSize - 4)) d_samp = (float)(_delayBufferSize - 4);
-                    float rpos = (float)widx - d_samp;
-                    while (rpos < 0.0f) rpos += (float)_delayBufferSize;
-                    while (rpos >= (float)_delayBufferSize) rpos -= (float)_delayBufferSize;
-
-                    uint32_t r_idx0 = ((uint32_t)rpos) % _delayBufferSize;
-                    uint32_t r_idx1 = (r_idx0 + 1) % _delayBufferSize;
-                    float frac = rpos - (float)r_idx0;
-                    if (frac < 0.0f) frac = 0.0f;
-                    if (frac > 1.0f) frac = 1.0f;
-
-                    s = _delayBuffer[ch][r_idx0] * (1.0f - frac) + _delayBuffer[ch][r_idx1] * frac;
-                }
-            }
-
-            // Output Gain dengan Ramp Smoothing — skip jika sudah converged
-            float ogtgt = _outTargetGainLinear[ch];
-            float ogain = _outGainLinear[ch];
-            if (fabsf(ogain - ogtgt) > 0.0001f) {
-                ogain += (ogtgt - ogain) * _gainRampStep;
-                _outGainLinear[ch] = ogain;
-            } else {
-                ogain = ogtgt;
-                _outGainLinear[ch] = ogtgt;
-            }
-            s *= ogain;
-
-            // Limiter (Peak Envelope + Lookahead + Pure Exponential Decay Release)
-            if (_config.out[ch].limiter.enabled) {
-                // Masukkan sampel ke lookahead buffer
-                uint8_t l_idx = _limiterLookaheadIdx[ch];
-                float delayed_s = _limiterLookahead[ch][l_idx];
-                _limiterLookahead[ch][l_idx] = s;
-                _limiterLookaheadIdx[ch] = (l_idx + 1) % LIMITER_LOOKAHEAD;
-
-                // Deteksi envelope puncak (lookahead brickwall instant attack)
-                float peak_val = fabsf(s);
-                if (peak_val > _limiterEnvelope[ch]) {
-                    _limiterEnvelope[ch] = peak_val;
-                } else {
-                    // Release murni eksponensial (tidak memodulasi gelombang bass 80Hz)
-                    _limiterEnvelope[ch] *= _limiterReleaseCoeff[ch];
-                }
-
-                // Hitung gain reduction
                 float gr = 1.0f;
-                if (_limiterEnvelope[ch] > _limiterThresholdLinear[ch] && _limiterEnvelope[ch] > 1e-5f) {
-                    gr = _limiterThresholdLinear[ch] / _limiterEnvelope[ch];
-                }
-
-                // Terapkan ke delayed sample
-                s = delayed_s * gr;
-
-                // Track minimum gain reduction linear — ZERO log10f di dalam sample loop!
-                if (gr < _limiterMinGr[ch]) {
-                    _limiterMinGr[ch] = gr;
-                }
+                if (env > thr && env > 1e-5f) gr = thr / env;
+                v = delayed * gr;
+                if (gr < minGr) minGr = gr;
             }
 
             // Smooth Musical Soft-Knee Saturation [-0.999 .. +0.999]
-            // Mencegah distorsi serak / pecah pada sinyal bass besar
-            if (s > 0.85f) {
-                float d = s - 0.85f;
-                s = 0.85f + (d / (1.0f + d * 3.0f)) * 0.149f;
-            } else if (s < -0.85f) {
-                float d = s + 0.85f;
-                s = -0.85f + (d / (1.0f - d * 3.0f)) * 0.149f;
+            if (v > 0.85f) {
+                float d = v - 0.85f;
+                v = 0.85f + (d / (1.0f + d * 3.0f)) * 0.149f;
+            } else if (v < -0.85f) {
+                float d = v + 0.85f;
+                v = -0.85f + (d / (1.0f - d * 3.0f)) * 0.149f;
             }
+            if (v > 0.999f) v = 0.999f;
+            else if (v < -0.999f) v = -0.999f;
 
-            if (s > 0.999f) s = 0.999f;
-            else if (s < -0.999f) s = -0.999f;
+            float a = fabsf(v);
+            if (a > pk) pk = a;
+            sq += v * v;
 
-            out_samples[ch] = s;
-
-            // Akumulasi output meter
-            float abs_s = fabsf(s);
-            if (abs_s > out_peak[ch]) out_peak[ch] = abs_s;
-            out_sq_sum[ch] += s * s;
+            dst[i * 2 + slot] = (int32_t)(v * FLOAT_TO_INT32);
         }
 
-        // Tulis ke buffer I2S DAC1 (Out 1 & Out 2) - 16-bit PCM langsung aman tanpa overflow
-        out1_pcm[n * 2 + 0] = (int32_t)(out_samples[0] * 32767.0f);
-        out1_pcm[n * 2 + 1] = (int32_t)(out_samples[1] * 32767.0f);
+        // Snap ramp ke target bila sudah sangat dekat (hindari denormal)
+        if (fabsf(pgain - ptgt) < 0.001f) pgain = ptgt;
+        if (fabsf(ogain - ogtgt) < 0.0001f) ogain = ogtgt;
+        if (env < 1e-9f) env = 0.0f;
 
-        // Tulis ke buffer I2S DAC2 (Out 3 & Out 4)
-        out2_pcm[n * 2 + 0] = (int32_t)(out_samples[2] * 32767.0f);
-        out2_pcm[n * 2 + 1] = (int32_t)(out_samples[3] * 32767.0f);
+        _polarityGain[ch] = pgain;
+        _outGainLinear[ch] = ogain;
+        _delayWriteIdx[ch] = widx;
+        _limiterLookaheadIdx[ch] = l_idx;
+        _limiterEnvelope[ch] = env;
+        _limiterMinGr[ch] = minGr;
+        out_peak[ch] = pk;
+        out_sq_sum[ch] = sq;
     }
 
     // 5. Update Telemetri VU Meter & Limiter GR (Decimated: setiap 32 blok = ~21 ms / 47 Hz)

@@ -2,6 +2,7 @@
 #include <SPI.h>
 #include <WiFi.h>
 #include <math.h>
+#include <esp_timer.h>
 #include "dsp_engine.h"
 #include "storage_manager.h"
 #include "web_server_dsp.h"
@@ -14,12 +15,25 @@ static Adafruit_ST7735 tft(&SPI, TFT_CS_PIN, TFT_DC_PIN, TFT_RST_PIN);
 // 160x128 16-Bit RGB565 Full Framebuffer Sprite (40 KB di SRAM)
 static GFXcanvas16 canvas(160, 128);
 
+// Warna RGB888 -> RGB565 (dihitung saat compile)
+static constexpr uint16_t RGB(uint8_t r, uint8_t g, uint8_t b) {
+    return (uint16_t)(((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3));
+}
+
+// Campur dua warna RGB565: t = 255 -> warna a penuh, t = 0 -> warna b penuh
+static uint16_t blend565(uint16_t a, uint16_t b, uint8_t t) {
+    uint16_t r  = (((a >> 11) & 31) * t + ((b >> 11) & 31) * (255 - t)) / 255;
+    uint16_t g  = (((a >> 5) & 63) * t + ((b >> 5) & 63) * (255 - t)) / 255;
+    uint16_t bl = ((a & 31) * t + (b & 31) * (255 - t)) / 255;
+    return (uint16_t)((r << 11) | (g << 5) | bl);
+}
+
 // ============================================================================
 // PALET WARNA MODERN CYBER DASHBOARD (RGB565)
 // Disesuaikan persis dengan referensi visual gambar UI LCD
 // ============================================================================
 #define COLOR_BG          0x0842 // Deep Navy-Black Background (#070b12)
-#define COLOR_CARD_BG     0x0CE4 // Dark Card Background (#0d1522)
+#define COLOR_CARD_BG     RGB(13, 21, 34) // Dark Card Background (#0d1522) — nilai lama 0x0CE4 tampil hijau
 #define COLOR_CARD_BORDER 0x1967 // Subtle Dark Border Frame (#1a2638)
 #define COLOR_CYAN        0x06BF // Vibrant Electric Cyan (#00d2ff)
 #define COLOR_CYAN_DIM    0x0333 // Muted Tech Cyan
@@ -28,8 +42,8 @@ static GFXcanvas16 canvas(160, 128);
 #define COLOR_DARK_GRAY   0x31E7 // Very Muted Frame (#334155)
 
 // Aksen Warna Kanal Sesuai Gambar
-#define COLOR_CH_INA      0x9CD3 // Slate Silver (#94a3b8)
-#define COLOR_CH_INB      0x9CD3 // Slate Silver (#94a3b8)
+#define COLOR_CH_INA      RGB(0, 214, 190)   // Teal
+#define COLOR_CH_INB      RGB(176, 120, 255) // Violet
 #define COLOR_CH_SUB      0xFB6D // Coral Pink/Red (#f87171)
 #define COLOR_CH_LOW      0xFE60 // Amber/Yellow (#fbbf24)
 #define COLOR_CH_MID      0x36A9 // Neon Emerald Green (#34d399)
@@ -43,6 +57,74 @@ static GFXcanvas16 canvas(160, 128);
 #define COLOR_MUTE_BADGE  0xF9A7 // Coral MUTE Pill (#ef4444)
 #define COLOR_LIM_BADGE   0xFE60 // Yellow LIM Indicator
 #define COLOR_ALERT_RED   0xF800 // Alert Red Indicator
+#define COLOR_ORANGE      RGB(255, 140, 0)
+#define COLOR_MAGENTA     RGB(255, 64, 200)
+#define COLOR_HDR_LEFT    RGB(10, 40, 110)   // Gradien header: biru tua
+#define COLOR_HDR_RIGHT   RGB(110, 20, 120)  // -> ungu
+#define COLOR_FOOTER_BG   RGB(12, 18, 34)
+
+// Bar gradien horizontal (header modern)
+static void drawGradientBar(int16_t y, int16_t h, uint16_t cLeft, uint16_t cRight) {
+    for (int16_t x = 0; x < 160; x++) {
+        canvas.drawFastVLine(x, y, h, blend565(cRight, cLeft, (uint8_t)(x * 255 / 159)));
+    }
+}
+
+// ----------------------------------------------------------------------------
+// Baris daftar SERAGAM untuk semua menu:
+// [strip warna] Label ........................ Nilai
+// Dipilih = latar diwarnai + bingkai warna aksen; Diedit = bingkai & nilai hijau dengan panah < >
+// ----------------------------------------------------------------------------
+static void drawRow(int16_t y, int16_t h, uint16_t accent, const char* label, const char* value,
+                    bool sel, bool editing, bool dim = false, uint16_t valueCol = 0) {
+    canvas.fillRoundRect(2, y, 156, h, 4, sel ? blend565(accent, COLOR_BG, 45) : COLOR_CARD_BG);
+    canvas.drawRoundRect(2, y, 156, h, 4, editing ? COLOR_METER_GRN : (sel ? accent : COLOR_CARD_BORDER));
+    canvas.fillRoundRect(5, y + 3, 3, h - 6, 1, dim ? COLOR_DARK_GRAY : accent);
+
+    int16_t ty = y + (h - 8) / 2;
+    canvas.setTextSize(1);
+    canvas.setTextColor(dim ? COLOR_GRAY : COLOR_WHITE);
+    canvas.setCursor(12, ty);
+    canvas.print(label);
+
+    if (value && value[0]) {
+        int16_t w = (int16_t)strlen(value) * 6;
+        int16_t vx = (editing ? 146 : 153) - w;
+        uint16_t vc = editing ? COLOR_METER_GRN : (dim ? COLOR_GRAY : (valueCol ? valueCol : blend565(COLOR_WHITE, accent, 110)));
+        if (editing) {
+            // panah kiri/kanan: tanda nilai sedang diputar
+            canvas.fillTriangle(vx - 8, ty + 3, vx - 4, ty, vx - 4, ty + 6, COLOR_METER_GRN);
+            canvas.fillTriangle(153, ty + 3, 149, ty, 149, ty + 6, COLOR_METER_GRN);
+        }
+        canvas.setTextColor(vc);
+        canvas.setCursor(vx, ty);
+        canvas.print(value);
+    }
+}
+
+// Daftar output untuk menu per-kanal: Mode 1 (Pair) = 2 baris (OUT 1-2, OUT 3-4), Mode 2 = 4 baris
+static int outRowCount(bool pair) { return pair ? 2 : 4; }
+static int outRowChannel(bool pair, int row) { return pair ? row * 2 : row; }
+static void outRowLabel(char* b, size_t n, bool pair, int row) {
+    if (pair) snprintf(b, n, "OUT %s", row == 0 ? "1-2" : "3-4");
+    else snprintf(b, n, "OUT %d", row + 1);
+}
+static uint16_t outColor(int ch) {
+    const uint16_t c[4] = {COLOR_CH_SUB, COLOR_CH_LOW, COLOR_CH_MID, COLOR_CH_HIGH};
+    return c[ch & 3];
+}
+
+// Huruf yang bisa dipilih untuk nama preset (spasi di depan = hapus huruf)
+static const char kNameChars[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.";
+static int nameCharIndex(char c) {
+    const char* p = strchr(kNameChars, c);
+    return (p && c) ? (int)(p - kNameChars) : 0;
+}
+
+static void fmtFreq(char* buf, size_t n, float f) {
+    if (f >= 1000.0f) snprintf(buf, n, "%.2f kHz", f / 1000.0f);
+    else snprintf(buf, n, "%d Hz", (int)lroundf(f));
+}
 
 
 TftDisplay::TftDisplay()
@@ -63,20 +145,34 @@ TftDisplay::TftDisplay()
       _modeOptionSel(0),  // 0 = Mode 1 (Pair), 1 = Mode 2 (Individual)
       _peqTarget(2),      // Default: OUT 1
       _peqBand(0),        // Band 1
-      _peqEditField(0),   // Default: Channel
+      _peqEditField(0),   // Default: Freq
+      _peqLevel(0),       // Mulai dari pilih kanal
       _xoverCh(0),        // Default: OUT 1
-      _xoverEditField(0), // Default: Tab
+      _xoverEditField(0), // Default: Status
+      _xoverLevel(0),
+      _xoverFilter(0),
       _routingRow(2),     // Default: OUT 1
       _routingEditCol(0),
       _presetSlotSel(1),
       _presetActionActive(false),
       _presetActionChoice(0),
+      _renameActive(false),
+      _renamePos(0),
       _resetConfirmActive(false),
       _resetConfirmTime(0),
+      _pinActive(false),
+      _pinPos(0),
+      _toneOn(false),
+      _toneType(1),          // default Pink Noise
+      _toneLevelDb(-20.0f),  // aman: -20 dBFS
+      _toneTarget(-1),       // semua output
+      _toneFreq(1000.0f),
       _originalFloatVal(0.0f),
       _originalIntVal(0)
 {
     _toastMsg[0] = '\0';
+    for (int i = 0; i < 4; i++) _pinDigits[i] = 5;
+    memset(_renameBuf, 0, sizeof(_renameBuf));
     for (int i = 0; i < 6; i++) {
         _peakHoldDb[i] = -60.0f;
         _peakHoldTime[i] = 0;
@@ -100,16 +196,18 @@ void TftDisplay::begin() {
     tft.fillScreen(COLOR_BG);
 
     // 4. Inisialisasi Backlight (nyalakan penuh dulu, lalu aktifkan PWM)
-    pinMode(TFT_BL_PIN, OUTPUT);
-    digitalWrite(TFT_BL_PIN, HIGH);
+    if (TFT_BL_PIN >= 0) {
+        pinMode(TFT_BL_PIN, OUTPUT);
+        digitalWrite(TFT_BL_PIN, HIGH);
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
-    ledcAttach(TFT_BL_PIN, 5000, 8);
-    ledcWrite(TFT_BL_PIN, (uint32_t)(_brightnessPct * 255 / 100));
+        ledcAttach(TFT_BL_PIN, 5000, 8);
+        ledcWrite(TFT_BL_PIN, (uint32_t)(_brightnessPct * 255 / 100));
 #else
-    ledcSetup(0, 5000, 8);
-    ledcAttachPin(TFT_BL_PIN, 0);
-    ledcWrite(0, (uint32_t)(_brightnessPct * 255 / 100));
+        ledcSetup(0, 5000, 8);
+        ledcAttachPin(TFT_BL_PIN, 0);
+        ledcWrite(0, (uint32_t)(_brightnessPct * 255 / 100));
 #endif
+    }
 
     _isInitialized = true;
     _lastActivityTime = millis();
@@ -119,6 +217,7 @@ void TftDisplay::setBrightness(uint8_t pct) {
     if (pct > 100) pct = 100;
     if (pct < 10) pct = 10;
     _brightnessPct = pct;
+    if (TFT_BL_PIN < 0) return; // backlight tidak dikendalikan GPIO
 #if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
     ledcWrite(TFT_BL_PIN, (uint32_t)(pct * 255 / 100));
 #else
@@ -232,10 +331,21 @@ void TftDisplay::drawMenuIcon(int16_t x, int16_t y, uint8_t idx, uint16_t col) {
             canvas.drawFastHLine(x, y + 4, 2, col);
             canvas.drawFastHLine(x + 7, y + 4, 2, col);
             break;
+        case 9: { // Pink Noise: gelombang acak
+            static const int8_t ny[9] = {4, 1, 6, 2, 7, 3, 5, 0, 4};
+            for (int k = 0; k < 8; k++) canvas.drawLine(x + k, y + ny[k], x + k + 1, y + ny[k + 1], col);
+            break;
+        }
+        case 10: // Tentang: lingkaran "i"
+            canvas.drawCircle(x + 4, y + 4, 4, col);
+            canvas.drawPixel(x + 4, y + 2, col);
+            canvas.drawFastVLine(x + 4, y + 4, 3, col);
+            break;
     }
 }
 
 void TftDisplay::renderHeaderBar(const char* title, const char* rightTag, uint16_t titleCol, bool showBackArrow) {
+    drawGradientBar(0, 12, COLOR_HDR_LEFT, COLOR_HDR_RIGHT);
     if (showBackArrow) {
         drawArrowBack(4, 3, COLOR_CYAN);
     }
@@ -245,25 +355,25 @@ void TftDisplay::renderHeaderBar(const char* title, const char* rightTag, uint16
     canvas.print(title);
 
     if (rightTag && strlen(rightTag) > 0) {
-        canvas.setTextColor(COLOR_GRAY);
+        canvas.setTextColor(RGB(200, 180, 255));
         int16_t tagLen = strlen(rightTag);
         canvas.setCursor(156 - tagLen * 6, 2);
         canvas.print(rightTag);
     }
-    canvas.drawFastHLine(0, 11, 160, COLOR_CARD_BORDER);
 }
 
 void TftDisplay::renderFooterBar(const char* hint1, const char* hint2, const char* hint3) {
-    canvas.drawFastHLine(0, 116, 160, COLOR_CARD_BORDER);
+    canvas.fillRect(0, 116, 160, 12, COLOR_FOOTER_BG);
+    canvas.drawFastHLine(0, 116, 160, blend565(COLOR_HDR_RIGHT, COLOR_BG, 160));
     canvas.setTextSize(1);
 
     if (hint1 && strlen(hint1) > 0) {
-        canvas.setTextColor(COLOR_CYAN_DIM);
+        canvas.setTextColor(COLOR_CYAN);
         canvas.setCursor(2, 119);
         canvas.print(hint1);
     }
     if (hint2 && strlen(hint2) > 0) {
-        canvas.setTextColor(COLOR_GRAY);
+        canvas.setTextColor(COLOR_CH_LOW);
         int16_t len2 = strlen(hint2);
         int16_t x2 = 80 - (len2 * 6) / 2;
         if (x2 < 50) x2 = 50;
@@ -271,7 +381,7 @@ void TftDisplay::renderFooterBar(const char* hint1, const char* hint2, const cha
         canvas.print(hint2);
     }
     if (hint3 && strlen(hint3) > 0) {
-        canvas.setTextColor(COLOR_DARK_GRAY);
+        canvas.setTextColor(COLOR_CH_INB);
         int16_t len3 = strlen(hint3);
         int16_t x3 = 158 - (len3 * 6);
         if (x3 < 112) x3 = 112;
@@ -288,67 +398,77 @@ void TftDisplay::renderHomeScreen() {
     VuMeterData m = dspEngine.getMeterData();
     uint32_t now = millis();
 
-    // 1. Header Bar: "● 01 Konser Hall" + WiFi + "CPU 38%" atau Badge "LOCKED" jika terkunci
+    // 1. Header gradien biru -> ungu: [P01] Nama preset ... [M1] WiFi CPU%
+    drawGradientBar(0, 12, COLOR_HDR_LEFT, COLOR_HDR_RIGHT);
+    canvas.setTextSize(1);
     if (_screenLocked) {
-        canvas.fillRoundRect(2, 1, 38, 9, 2, 0xF9A7); // Amber/Red badge
-        canvas.setTextSize(1);
-        canvas.setTextColor(COLOR_BG);
-        canvas.setCursor(4, 2);
-        canvas.print("LOCKED");
+        canvas.fillRoundRect(2, 2, 28, 9, 2, COLOR_ALERT_RED);
         canvas.setTextColor(COLOR_WHITE);
-        canvas.setCursor(44, 2);
-        canvas.print(cfg.name);
+        canvas.setCursor(5, 3);
+        canvas.print("LOCK");
     } else {
-        canvas.fillCircle(5, 6, 2, COLOR_METER_GRN); // Green status dot
-        canvas.setTextSize(1);
-        canvas.setTextColor(COLOR_CYAN);
-        canvas.setCursor(10, 2);
-        canvas.printf("%s", (cfg.setup.out_mode == 0 ? "M1" : "M2"));
-        canvas.setTextColor(COLOR_GRAY);
-        canvas.setCursor(24, 2);
-        canvas.printf("%02d", storageManager.getCurrentSlot());
-        canvas.setTextColor(COLOR_WHITE);
-        canvas.setCursor(38, 2);
-        canvas.print(cfg.name);
+        canvas.fillRoundRect(2, 2, 26, 9, 2, COLOR_CYAN);
+        canvas.setTextColor(COLOR_BG);
+        canvas.setCursor(4, 3);
+        canvas.printf("P%02d", storageManager.getCurrentSlot());
     }
 
-    drawWifiIcon(122, 3, COLOR_CYAN);
-    canvas.setTextColor(COLOR_GRAY);
-    canvas.setCursor(132, 2);
-    canvas.printf("%2d%%", (int)m.cpu_usage_pct);
-    canvas.drawFastHLine(0, 11, 160, COLOR_CARD_BORDER);
+    if (_toneOn && ((now / 500) % 2 == 0)) {
+        // Generator sinyal aktif: badge berkedip menggantikan nama preset
+        canvas.fillRoundRect(33, 2, 36, 9, 2, COLOR_MAGENTA);
+        canvas.setTextColor(COLOR_WHITE);
+        canvas.setCursor(36, 3);
+        canvas.print(_toneType == 1 ? "NOISE" : "SINE");
+    } else {
+        char nm[11];
+        strncpy(nm, cfg.name, 10);
+        nm[10] = '\0';
+        canvas.setTextColor(COLOR_WHITE);
+        canvas.setCursor(33, 3);
+        canvas.print(nm);
+    }
 
-    // 2. Enam Kolom Kanal VU Meter
-    const char* chNames[6] = {"In A", "In B", "O 1", "O 2", "O 3", "O 4"};
-    uint16_t chColors[6]   = {COLOR_CH_INA, COLOR_CH_INB, COLOR_CH_SUB, COLOR_CH_LOW, COLOR_CH_MID, COLOR_CH_HIGH};
-    int16_t colX[6]        = {4, 30, 56, 82, 108, 134};
-    int16_t barW = 12;
-    int16_t barH = 64;
-    int16_t barY = 23;
+    canvas.fillRoundRect(98, 2, 16, 9, 2, COLOR_CH_LOW);
+    canvas.setTextColor(COLOR_BG);
+    canvas.setCursor(100, 3);
+    canvas.print(cfg.setup.out_mode == 0 ? "M1" : "M2");
+
+    drawWifiIcon(118, 3, (cfg.setup.wifi_mode != DSP_WIFI_OFF) ? COLOR_WHITE : COLOR_GRAY);
+    int cpu = (int)m.cpu_usage_pct;
+    canvas.setTextColor(cpu < 50 ? COLOR_METER_GRN : (cpu < 80 ? COLOR_CH_LOW : COLOR_METER_RED));
+    canvas.setCursor(134, 3);
+    canvas.printf("%2d%%", cpu);
+
+    // 2. Enam kartu kanal berwarna dengan meter LED bersegmen
+    static const char* chNames[6] = {"InA", "InB", "O1", "O2", "O3", "O4"};
+    const uint16_t chColors[6] = {COLOR_CH_INA, COLOR_CH_INB, COLOR_CH_SUB, COLOR_CH_LOW, COLOR_CH_MID, COLOR_CH_HIGH};
+    const int SEGS = 15;          // 15 segmen x 4 dB = -60..0 dBFS
+    const int16_t segBottom = 85; // tepi bawah segmen terbawah
+
+    // Kelompok INPUT (2 kartu) dan OUTPUT (4 kartu) dipisah garis
+    static const int16_t colX[6] = {1, 27, 57, 83, 109, 135};
+    for (int16_t yy = 16; yy < 112; yy += 4) canvas.drawFastVLine(54, yy, 2, RGB(60, 70, 100));
 
     for (int i = 0; i < 6; i++) {
         int16_t cx = colX[i];
-        bool isSel = (_homeSelectedCh == i);
+        uint16_t col = chColors[i];
+        bool isSel = !_screenLocked && (_homeSelectedCh == i); // terkunci: tidak ada kanal yang dipilih
 
-        // Ambil nilai dB & status kanal
-        float db = 0.0f;
-        float gain = 0.0f;
-        bool mute = false;
-        bool lim = false;
-
+        float db, gain;
+        bool mute, lim = false;
         if (i < 2) {
             db = m.in_peak_db[i];
             gain = cfg.in[i].gain_db;
             mute = cfg.in[i].mute;
         } else {
-            int out_idx = i - 2;
-            db = m.out_peak_db[out_idx];
-            gain = cfg.out[out_idx].gain_db;
-            mute = cfg.out[out_idx].mute || cfg.master_mute;
-            lim = m.limiter_active[out_idx];
+            int o = i - 2;
+            db = m.out_peak_db[o];
+            gain = cfg.out[o].gain_db;
+            mute = cfg.out[o].mute || cfg.master_mute;
+            lim = m.limiter_active[o];
         }
 
-        // Peak Hold logic (1 detik hold decay)
+        // Peak hold 1 detik lalu turun perlahan
         if (db >= _peakHoldDb[i]) {
             _peakHoldDb[i] = db;
             _peakHoldTime[i] = now;
@@ -357,77 +477,82 @@ void TftDisplay::renderHomeScreen() {
             if (_peakHoldDb[i] < -60.0f) _peakHoldDb[i] = -60.0f;
         }
 
-        // Highlight Cyan Rounded Frame jika kanal ini sedang dipilih
+        // Kartu kanal: latar diwarnai tipis sesuai warna kanal, bingkai menyala bila dipilih
+        canvas.fillRoundRect(cx, 14, 24, 100, 4, blend565(col, COLOR_BG, isSel ? 40 : 20));
         if (isSel) {
-            canvas.drawRoundRect(cx - 2, 13, 26, 101, 4, COLOR_CYAN);
+            uint16_t frame = _inEditMode ? COLOR_METER_GRN : col;
+            canvas.drawRoundRect(cx, 14, 24, 100, 4, frame);
+            canvas.drawRoundRect(cx + 1, 15, 22, 98, 3, blend565(frame, COLOR_BG, 90));
         }
 
-        // Badge di atas meter: LIM (kuning) atau MUTE (merah)
+        // Badge atas: MUTE (merah) / LIM (kuning)
         if (mute) {
-            canvas.setTextSize(1);
-            canvas.setTextColor(COLOR_MUTE_BADGE);
-            canvas.setCursor(cx + 1, 15);
-            canvas.print("MUTE");
+            canvas.fillRoundRect(cx + 2, 17, 20, 8, 2, COLOR_MUTE_BADGE);
+            canvas.setTextColor(COLOR_WHITE);
+            canvas.setCursor(cx + 3, 17);
+            canvas.print("MUT");
         } else if (lim) {
-            canvas.setTextSize(1);
-            canvas.setTextColor(COLOR_LIM_BADGE);
-            canvas.setCursor(cx + 3, 15);
+            canvas.fillRoundRect(cx + 2, 17, 20, 8, 2, COLOR_LIM_BADGE);
+            canvas.setTextColor(COLOR_BG);
+            canvas.setCursor(cx + 3, 17);
             canvas.print("LIM");
+        } else {
+            // Angka level puncak (dBFS) di atas meter
+            char pk[6];
+            if (_peakHoldDb[i] <= -59.5f) snprintf(pk, sizeof(pk), "--");
+            else snprintf(pk, sizeof(pk), "%d", (int)lroundf(_peakHoldDb[i]));
+            canvas.setTextColor(_peakHoldDb[i] > -3.0f ? COLOR_METER_RED : (_peakHoldDb[i] > -12.0f ? COLOR_METER_YEL : blend565(col, COLOR_BG, 170)));
+            canvas.setCursor(cx + 12 - (int16_t)strlen(pk) * 3, 17);
+            canvas.print(pk);
         }
 
-        // Wadah VU Meter Bar (rounded pill vertikal)
-        int16_t bx = cx + 4;
-        canvas.fillRoundRect(bx, barY, barW, barH, 3, COLOR_METER_BG);
-
-        // Isi bar meter jika tidak dimute
-        if (!mute) {
-            float pct = (db + 60.0f) / 60.0f;
-            if (pct < 0.0f) pct = 0.0f;
-            if (pct > 1.0f) pct = 1.0f;
-
-            int16_t fillH = (int16_t)(barH * pct);
-            if (fillH > 0) {
-                int16_t fillY = barY + barH - fillH;
-                // Gradien dua warna: hijau neon di bawah, kuning di atas jika sinyal tinggi
-                if (fillH <= barH - 12) {
-                    canvas.fillRoundRect(bx, fillY, barW, fillH, 2, COLOR_METER_GRN);
-                } else {
-                    canvas.fillRoundRect(bx, fillY + 12, barW, fillH - 12, 2, COLOR_METER_GRN);
-                    canvas.fillRect(bx, fillY, barW, 12, COLOR_METER_YEL);
-                }
-            }
-
-            // Garis putih penahan puncak (Peak Hold Bar)
-            float holdPct = (_peakHoldDb[i] + 60.0f) / 60.0f;
-            if (holdPct > 0.05f) {
-                int16_t holdY = barY + barH - (int16_t)(barH * holdPct);
-                if (holdY < barY) holdY = barY;
-                canvas.drawFastHLine(bx + 1, holdY, barW - 2, COLOR_WHITE);
-            }
+        // Meter LED: bawah = warna kanal, -12 dB kuning, -4 dB oranye, 0 dB merah
+        int16_t bx = cx + 6;
+        int holdSeg = (int)((_peakHoldDb[i] + 60.0f) / 4.0f) - 1;
+        for (int k = 0; k < SEGS; k++) {
+            uint16_t segCol = (k >= 14) ? COLOR_METER_RED : (k >= 13) ? COLOR_ORANGE : (k >= 11) ? COLOR_METER_YEL : col;
+            bool lit = !mute && (db > -60.0f + k * 4.0f);
+            int16_t sy = segBottom - (k + 1) * 4 + 1;
+            uint16_t c = lit ? segCol : blend565(mute ? COLOR_MUTE_BADGE : segCol, COLOR_BG, 40);
+            if (!mute && k == holdSeg && _peakHoldDb[i] > -56.0f) c = COLOR_WHITE;
+            canvas.fillRect(bx, sy, 12, 3, c);
         }
 
-        // Label Nama Kanal (In A, In B, O 1, O 2, O 3, O 4)
-        canvas.setTextSize(1);
-        canvas.setTextColor(chColors[i]);
+        // Label kanal berbentuk pill
         int16_t nameLen = strlen(chNames[i]);
-        int16_t nameX = cx + 11 - (nameLen * 6) / 2;
-        canvas.setCursor(nameX, 90);
+        if (isSel) {
+            canvas.fillRoundRect(cx + 1, 89, 22, 10, 3, col);
+            canvas.setTextColor(COLOR_BG);
+        } else {
+            canvas.drawRoundRect(cx + 1, 89, 22, 10, 3, col);
+            canvas.setTextColor(col);
+        }
+        canvas.setCursor(cx + 12 - (nameLen * 6) / 2, 90);
         canvas.print(chNames[i]);
 
-        // Nilai Gain Kanal (Tengah presisi)
-        canvas.setTextColor(isSel && _inEditMode ? COLOR_CYAN : COLOR_GRAY);
-        char gBuf[10];
-        if (gain == 0.0f) snprintf(gBuf, sizeof(gBuf), " 0.0");
+        // Gain kanal (maks 4 karakter agar muat di kartu)
+        char gBuf[8];
+        if (fabsf(gain) < 0.05f) snprintf(gBuf, sizeof(gBuf), "0.0");
+        else if (fabsf(gain) >= 9.95f) snprintf(gBuf, sizeof(gBuf), "%+d", (int)lroundf(gain));
         else snprintf(gBuf, sizeof(gBuf), "%+.1f", gain);
-        int16_t gLen = strlen(gBuf);
-        int16_t gX = cx + 11 - (gLen * 6) / 2;
-        canvas.setCursor(gX, 102);
+        canvas.setTextColor(isSel ? (_inEditMode ? COLOR_METER_GRN : COLOR_WHITE) : (_screenLocked ? COLOR_DARK_GRAY : COLOR_GRAY));
+        canvas.setCursor(cx + 12 - ((int16_t)strlen(gBuf) * 6) / 2, 103);
         canvas.print(gBuf);
     }
 
-    // 3. Footer Bar
+    // 3. Footer
     if (_screenLocked) {
-        renderFooterBar("[KUNCI]", "Tahan K0 4s Buka", "");
+        // Gembok kecil di footer
+        canvas.fillRect(0, 116, 160, 12, COLOR_FOOTER_BG);
+        canvas.drawFastHLine(0, 116, 160, blend565(COLOR_ALERT_RED, COLOR_BG, 160));
+        canvas.drawRoundRect(36, 118, 7, 6, 2, COLOR_MUTE_BADGE);
+        canvas.fillRect(35, 121, 9, 6, COLOR_MUTE_BADGE);
+        canvas.setTextColor(COLOR_MUTE_BADGE);
+        canvas.setCursor(48, 119);
+        canvas.print("Tahan K0 4 dtk");
+        return;
+    } else if (_inEditMode) {
+        renderFooterBar("O:Gain", "SW:OK", "K0:Batal");
     } else {
         renderFooterBar("O:Kanal", "SW:Gain", "K0:Menu");
     }
@@ -437,133 +562,102 @@ void TftDisplay::renderHomeScreen() {
 // 2. LAYAR ROUTING & GAIN — PERSIS GAMBAR 2
 // ============================================================================
 void TftDisplay::renderRoutingScreen() {
-    renderHeaderBar("Routing dan Gain", "dB", COLOR_WHITE, true);
+    renderHeaderBar("Routing & Gain", "dB", COLOR_WHITE, true);
     const DspPreset& cfg = dspEngine.getConfig();
-
-    const char* rowNames[6]  = {"In A", "In B", "OUT 1", "OUT 2", "OUT 3", "OUT 4"};
-    uint16_t rowColors[6]    = {COLOR_CH_INA, COLOR_CH_INB, COLOR_CH_SUB, COLOR_CH_LOW, COLOR_CH_MID, COLOR_CH_HIGH};
-    const char* srcLabels[4] = {"A", "B", "A+B", "Off"};
-
-    int16_t yStart = 14;
-    int16_t rowH = 16;
+    const char* rowNames[6]  = {"In A", "In B", "Out 1", "Out 2", "Out 3", "Out 4"};
+    const uint16_t rowColors[6] = {COLOR_CH_INA, COLOR_CH_INB, COLOR_CH_SUB, COLOR_CH_LOW, COLOR_CH_MID, COLOR_CH_HIGH};
+    const char* srcLabels[4] = {"A", "B", "A+B", "OFF"};
 
     for (int r = 0; r < 6; r++) {
-        int16_t y = yStart + r * 17;
-        bool isSel = (_routingRow == r);
+        int16_t y = 14 + r * 17;
+        bool sel = (_routingRow == r);
+        bool editing = sel && _inEditMode;
+        uint16_t col = rowColors[r];
+        drawRow(y, 16, col, rowNames[r], "", sel, editing);
 
-        // Kotak baris: Cyan frame jika terpilih, background gelap jika tidak
-        if (isSel) {
-            canvas.drawRoundRect(2, y, 156, rowH, 4, COLOR_CYAN);
-            canvas.fillRoundRect(3, y + 1, 154, rowH - 2, 3, COLOR_CARD_BG);
-        } else {
-            canvas.fillRoundRect(2, y, 156, rowH, 3, COLOR_CARD_BG);
-        }
-
-        // 1. Nama Kanal (warna khas)
-        canvas.setTextSize(1);
-        canvas.setTextColor(rowColors[r]);
-        canvas.setCursor(6, y + 4);
-        canvas.print(rowNames[r]);
-
-        // 2. Pill Kotak Sumber (ADC L, ADC R, A+B, A, B, Off)
-        canvas.fillRoundRect(34, y + 2, 24, 12, 3, 0x0821);
-        canvas.setTextColor(COLOR_WHITE);
-        canvas.setCursor(37, y + 4);
-        if (r == 0) canvas.print("ADCL");
-        else if (r == 1) canvas.print("ADCR");
-        else canvas.print(srcLabels[cfg.out[r - 2].source]);
-
-        // 3. Horizontal Slider Bar Gain
-        float gain = (r < 2) ? cfg.in[r].gain_db : cfg.out[r - 2].gain_db;
+        // Sumber sinyal (pill)
         bool isOff = (r >= 2 && cfg.out[r - 2].source == ROUTING_OFF);
-        int16_t slX = 62;
-        int16_t slW = 46;
-        canvas.fillRoundRect(slX, y + 6, slW, 4, 2, COLOR_DARK_GRAY);
+        const char* src = (r == 0) ? "ADC-L" : (r == 1) ? "ADC-R" : srcLabels[cfg.out[r - 2].source & 3];
+        canvas.fillRoundRect(46, y + 3, 32, 10, 3, editing ? COLOR_METER_GRN : (isOff ? COLOR_DARK_GRAY : blend565(col, COLOR_BG, 110)));
+        canvas.setTextColor(editing ? COLOR_BG : COLOR_WHITE);
+        canvas.setCursor(62 - (int16_t)strlen(src) * 3, y + 4);
+        canvas.print(src);
 
+        // Bar gain -60..+12 dB
+        float gain = (r < 2) ? cfg.in[r].gain_db : cfg.out[r - 2].gain_db;
+        canvas.fillRoundRect(82, y + 6, 34, 4, 2, COLOR_METER_BG);
         if (!isOff) {
-            float gPct = (gain + 60.0f) / 72.0f; // -60 s.d +12 dB
-            if (gPct < 0.0f) gPct = 0.0f;
-            if (gPct > 1.0f) gPct = 1.0f;
-            int16_t fillW = (int16_t)(slW * gPct);
-            if (fillW > 0) canvas.fillRoundRect(slX, y + 6, fillW, 4, 2, rowColors[r]);
+            float g = (gain + 60.0f) / 72.0f;
+            if (g < 0.0f) g = 0.0f;
+            if (g > 1.0f) g = 1.0f;
+            int16_t w = (int16_t)(34 * g);
+            if (w > 0) canvas.fillRoundRect(82, y + 6, w, 4, 2, col);
         }
+        canvas.setTextColor(isOff ? COLOR_DARK_GRAY : COLOR_WHITE);
+        canvas.setCursor(119, y + 4);
+        if (fabsf(gain) >= 9.95f) canvas.printf("%+d", (int)lroundf(gain));
+        else canvas.printf("%+.1f", gain);
 
-        // 4. Teks Nilai Gain
-        canvas.setTextColor(COLOR_WHITE);
-        canvas.setCursor(112, y + 4);
-        if (isOff) {
-            canvas.print("Off");
-        } else {
-            if (gain == 0.0f) canvas.print(" 0.0");
-            else canvas.printf("%+.1f", gain);
-        }
-
-        // 5. Pill Tombol Mute [ M ]
-        bool isMuted = (r < 2) ? cfg.in[r].mute : (cfg.out[r - 2].mute || cfg.master_mute);
-        if (isMuted) {
-            canvas.fillRoundRect(140, y + 3, 14, 10, 2, COLOR_MUTE_BADGE);
-            canvas.setTextColor(COLOR_WHITE);
-        } else {
-            canvas.fillRoundRect(140, y + 3, 14, 10, 2, 0x1883);
-            canvas.setTextColor(COLOR_DARK_GRAY);
-        }
-        canvas.setCursor(144, y + 4);
+        // Mute
+        bool muted = (r < 2) ? cfg.in[r].mute : (cfg.out[r - 2].mute || cfg.master_mute);
+        canvas.fillRoundRect(145, y + 3, 11, 10, 2, muted ? COLOR_MUTE_BADGE : COLOR_METER_BG);
+        canvas.setTextColor(muted ? COLOR_WHITE : COLOR_DARK_GRAY);
+        canvas.setCursor(148, y + 4);
         canvas.print("M");
     }
-
-    renderFooterBar(_inEditMode ? "O:Ubah" : "O:Pilih", _inEditMode ? "SW:Simpan" : "SW:Edit", _inEditMode ? "K0:Batal" : "K0:Back");
+    renderFooterBar(_inEditMode ? "O:Sumber" : "O:Pilih", _inEditMode ? "SW:OK" : "SW:Sumber", "K0:Back");
 }
 
 // ============================================================================
 // 3. LAYAR MENU UTAMA — GRID 2 KOLOM DENGAN SCROLLING 9 ITEM
 // ============================================================================
 void TftDisplay::renderMainMenu() {
+    const int N = 11;
     char indexTag[8];
-    snprintf(indexTag, sizeof(indexTag), "%d/9", _menuIndex + 1);
-    drawWifiIcon(130, 3, COLOR_CYAN);
+    snprintf(indexTag, sizeof(indexTag), "%d/%d", _menuIndex + 1, N);
     renderHeaderBar("Menu", indexTag, COLOR_WHITE, true);
 
-    const char* titles[9]    = {"Mode Out", "Routing", "Crossover", "PEQ", "Limiter", "Delay", "Polarity", "Preset", "Setup"};
-    const char* subTitles[9] = {"Mode 1 / 2", "Patch & gain", "HPF dan LPF", "Parametrik EQ",
-                                "Proteksi", "ms/meter/ft", "0 / 180 deg", "10 Slot NVS", "Layar & sys"};
+    const char* titles[N]    = {"Mode Out", "Routing", "Crossover", "PEQ", "Limiter", "Delay",
+                                "Polarity", "Preset", "Setup", "PinkNoise", "Tentang"};
+    // Maks 9 karakter agar muat di kartu 76 px
+    const char* subTitles[N] = {"Mode 1/2", "Gain&Rute", "HPF & LPF", "Equalizer", "Proteksi",
+                                "Penundaan", "0/180 deg", "10 Slot", "Sistem", "Tes suara", "Info alat"};
+    const uint16_t colors[N] = {COLOR_CYAN, COLOR_CH_INA, COLOR_CH_SUB, COLOR_CH_INB, COLOR_CH_LOW, COLOR_CH_HIGH,
+                                COLOR_CH_MID, COLOR_ORANGE, RGB(200, 210, 230), COLOR_MAGENTA, RGB(120, 200, 255)};
 
-    int16_t cardW = 76;
-    int16_t cardH = 23;
-    int16_t yStart = 14;
+    const int16_t cardW = 76, cardH = 23, yStart = 14;
+    const int totalRows = (N + 1) / 2;
+    int scrollRow = (_menuIndex / 2) - 3;              // baris terpilih tetap terlihat (4 baris tampil)
+    if (scrollRow < 0) scrollRow = 0;
+    if (scrollRow > totalRows - 4) scrollRow = totalRows - 4;
 
-    // Scrolling row offset agar 9 item dapat diakses lancar
-    int16_t scrollRow = (_menuIndex >= 6) ? (_menuIndex / 2) - 2 : 0;
-
-    for (int i = 0; i < 9; i++) {
-        int16_t col = (i % 2); // 0 = kiri, 1 = kanan
+    for (int i = 0; i < N; i++) {
         int16_t row = (i / 2) - scrollRow;
         if (row < 0 || row >= 4) continue;
-
-        int16_t x = 2 + col * 80;
+        int16_t x = 2 + (i % 2) * 80;
         int16_t y = yStart + row * 25;
         bool isSel = (_menuIndex == i);
+        uint16_t col = colors[i];
 
         if (isSel) {
-            canvas.drawRoundRect(x, y, cardW, cardH, 4, COLOR_CYAN);
-            canvas.fillRoundRect(x + 1, y + 1, cardW - 2, cardH - 2, 3, COLOR_CARD_BG);
+            canvas.fillRoundRect(x, y, cardW, cardH, 4, blend565(col, COLOR_BG, 70));
+            canvas.drawRoundRect(x, y, cardW, cardH, 4, col);
         } else {
-            canvas.fillRoundRect(x, y, cardW, cardH, 3, COLOR_CARD_BG);
-            canvas.drawRoundRect(x, y, cardW, cardH, 3, COLOR_CARD_BORDER);
+            canvas.fillRoundRect(x, y, cardW, cardH, 4, COLOR_CARD_BG);
+            canvas.drawRoundRect(x, y, cardW, cardH, 4, blend565(col, COLOR_BG, 70));
         }
+        // Strip warna di kiri kartu
+        canvas.fillRoundRect(x + 2, y + 3, 3, cardH - 6, 1, col);
 
-        drawMenuIcon(x + 5, y + 5, i, isSel ? COLOR_CYAN : COLOR_WHITE);
+        drawMenuIcon(x + 8, y + 7, i, isSel ? COLOR_WHITE : col);
 
         canvas.setTextSize(1);
-        canvas.setTextColor(isSel ? COLOR_CYAN : COLOR_WHITE);
-        canvas.setCursor(x + 17, y + 3);
+        canvas.setTextColor(isSel ? COLOR_WHITE : col);
+        canvas.setCursor(x + 20, y + 3);
         canvas.print(titles[i]);
-
-        canvas.setTextColor(COLOR_GRAY);
-        canvas.setCursor(x + 17, y + 13);
-        char shortSub[12];
-        strncpy(shortSub, subTitles[i], 10);
-        shortSub[10] = '\0';
-        canvas.print(shortSub);
+        canvas.setTextColor(isSel ? blend565(COLOR_WHITE, col, 160) : COLOR_GRAY);
+        canvas.setCursor(x + 20, y + 13);
+        canvas.print(subTitles[i]);
     }
 
     renderFooterBar("O:Pilih", "SW:Buka", "K0:Home");
@@ -573,317 +667,320 @@ void TftDisplay::renderMainMenu() {
 // 3B. LAYAR PILIHAN MODE OUTPUT (MODE 1: PAIR VS MODE 2: INDIVIDUAL)
 // ============================================================================
 void TftDisplay::renderModeSelectScreen() {
-    renderHeaderBar("Mode Output", "Pair/4Way", COLOR_WHITE, true);
+    renderHeaderBar("Mode Output", "", COLOR_WHITE, true);
     const DspPreset& cfg = dspEngine.getConfig();
-    uint8_t currentMode = cfg.setup.out_mode;
+    const char* titles[2] = {"MODE 1  PAIR", "MODE 2  4-WAY"};
+    const char* line1[2]  = {"Out 1-2 & 3-4 terhubung", "Out 1..4 mandiri"};
+    const char* line2[2]  = {"Stereo Sub + Mid/High", "Sistem 3-Way / 4-Way"};
+    const uint16_t cols[2] = {COLOR_CYAN, COLOR_CH_INB};
 
-    // Card 1: Mode 1 - Stereo Pair
-    int16_t y1 = 16;
-    bool isSel1 = (_modeOptionSel == 0);
-    bool isAct1 = (currentMode == 0);
-
-    canvas.fillRoundRect(3, y1, 154, 46, 4, isSel1 ? COLOR_CARD_BG : 0x08A3);
-    canvas.drawRoundRect(3, y1, 154, 46, 4, isSel1 ? COLOR_CYAN : COLOR_CARD_BORDER);
-
-    canvas.setTextSize(1);
-    canvas.setTextColor(isSel1 ? COLOR_CYAN : COLOR_WHITE);
-    canvas.setCursor(6, y1 + 4);
-    canvas.print("[1] MODE 1: PAIR");
-    if (isAct1) {
-        canvas.setTextColor(COLOR_METER_GRN);
-        canvas.setCursor(114, y1 + 4);
-        canvas.print("<AKTIF>");
+    for (int i = 0; i < 2; i++) {
+        int16_t y = 15 + i * 50;
+        bool sel = (_modeOptionSel == i);
+        bool act = (cfg.setup.out_mode == i);
+        uint16_t c = cols[i];
+        canvas.fillRoundRect(2, y, 156, 46, 5, sel ? blend565(c, COLOR_BG, 50) : COLOR_CARD_BG);
+        canvas.drawRoundRect(2, y, 156, 46, 5, sel ? c : COLOR_CARD_BORDER);
+        canvas.fillRoundRect(5, y + 4, 3, 38, 1, c);
+        canvas.setTextColor(sel ? COLOR_WHITE : c);
+        canvas.setCursor(12, y + 5);
+        canvas.print(titles[i]);
+        if (act) {
+            canvas.fillRoundRect(118, y + 4, 36, 10, 3, COLOR_METER_GRN);
+            canvas.setTextColor(COLOR_BG);
+            canvas.setCursor(121, y + 5);
+            canvas.print("AKTIF");
+        }
+        canvas.setTextColor(COLOR_GRAY);
+        canvas.setCursor(12, y + 19);
+        canvas.print(line1[i]);
+        canvas.setTextColor(blend565(COLOR_WHITE, c, 90));
+        canvas.setCursor(12, y + 31);
+        canvas.print(line2[i]);
     }
-
-    canvas.setTextColor(COLOR_GRAY);
-    canvas.setCursor(6, y1 + 16);
-    canvas.print("OUT 1-2 & 3-4 Terhubung");
-    canvas.setCursor(6, y1 + 26);
-    canvas.print("Settingan per pasang");
-    canvas.setTextColor(COLOR_CYAN_DIM);
-    canvas.setCursor(6, y1 + 36);
-    canvas.print("Stereo Sub + Mid/High");
-
-    // Card 2: Mode 2 - Individual 4-Way
-    int16_t y2 = 66;
-    bool isSel2 = (_modeOptionSel == 1);
-    bool isAct2 = (currentMode == 1);
-
-    canvas.fillRoundRect(3, y2, 154, 46, 4, isSel2 ? COLOR_CARD_BG : 0x08A3);
-    canvas.drawRoundRect(3, y2, 154, 46, 4, isSel2 ? COLOR_CYAN : COLOR_CARD_BORDER);
-
-    canvas.setTextColor(isSel2 ? COLOR_CYAN : COLOR_WHITE);
-    canvas.setCursor(6, y2 + 4);
-    canvas.print("[2] MODE 2: 4-WAY");
-    if (isAct2) {
-        canvas.setTextColor(COLOR_METER_GRN);
-        canvas.setCursor(114, y2 + 4);
-        canvas.print("<AKTIF>");
-    }
-
-    canvas.setTextColor(COLOR_GRAY);
-    canvas.setCursor(6, y2 + 16);
-    canvas.print("OUT 1..4 Bebas Mandiri");
-    canvas.setCursor(6, y2 + 26);
-    canvas.print("Tiap output terpisah");
-    canvas.setTextColor(COLOR_CYAN_DIM);
-    canvas.setCursor(6, y2 + 36);
-    canvas.print("3-Way / 4-Way Sistem");
-
-    renderFooterBar("O:Pilih", "SW:Pilih", "K0:Back");
+    renderFooterBar("O:Pilih", "SW:Pakai", "K0:Back");
 }
 
 // ============================================================================
 // 4. LAYAR CROSSOVER LENGKAP — HPF & LPF INDIVIDUAL DENGAN TYPE & SLOPE
 // ============================================================================
-void TftDisplay::renderCrossoverScreen() {
-    const DspPreset& cfg = dspEngine.getConfig();
-    bool isPairMode = (cfg.setup.out_mode == 0);
-    uint8_t ch = _xoverCh;
-    if (isPairMode && (ch == 1 || ch == 3)) ch -= 1; // Normalize ke channel awal pair (0 atau 2)
-
-    char outTag[12];
-    if (isPairMode) {
-        snprintf(outTag, sizeof(outTag), "[M1] OUT %s", (ch < 2) ? "1-2" : "3-4");
-    } else {
-        snprintf(outTag, sizeof(outTag), "[M2] OUT %d", ch + 1);
-    }
-    renderHeaderBar("Crossover", outTag, COLOR_WHITE, true);
-
-    // 1. Channel Tabs Bar
-    if (isPairMode) {
-        // Mode 1: 2 Tab Pasangan (OUT 1-2 dan OUT 3-4)
-        const char* pairTabs[2] = {"OUT 1-2", "OUT 3-4"};
-        int16_t pTabX[2]        = {20, 92};
-        int16_t pTabW[2]        = {48, 48};
-
-        for (int t = 0; t < 2; t++) {
-            bool isTabSel = ((ch < 2 && t == 0) || (ch >= 2 && t == 1));
-            int16_t tx = pTabX[t];
-
-            if (isTabSel && _xoverEditField == 0) {
-                canvas.fillRoundRect(tx - 3, 13, pTabW[t] + 6, 11, 2, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-                canvas.setTextColor(COLOR_BG);
-            } else if (isTabSel) {
-                canvas.drawRoundRect(tx - 3, 13, pTabW[t] + 6, 11, 2, COLOR_CYAN);
-                canvas.setTextColor(COLOR_WHITE);
-            } else {
-                canvas.setTextColor(COLOR_GRAY);
-            }
-            canvas.setTextSize(1);
-            canvas.setCursor(tx, 15);
-            canvas.print(pairTabs[t]);
-        }
-    } else {
-        // Mode 2: 4 Tab Individual (OUT 1, OUT 2, OUT 3, OUT 4)
-        int16_t indTabX[4] = {4, 43, 82, 121};
-        int16_t indTabW = 35;
-
-        for (int t = 0; t < 4; t++) {
-            bool isTabSel = (ch == t);
-            int16_t tx = indTabX[t];
-
-            if (isTabSel && _xoverEditField == 0) {
-                canvas.fillRoundRect(tx, 13, indTabW, 11, 2, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-                canvas.setTextColor(COLOR_BG);
-            } else if (isTabSel) {
-                canvas.drawRoundRect(tx, 13, indTabW, 11, 2, COLOR_CYAN);
-                canvas.setTextColor(COLOR_WHITE);
-            } else {
-                canvas.setTextColor(COLOR_GRAY);
-            }
-            canvas.setTextSize(1);
-            canvas.setCursor(tx + 2, 15);
-            canvas.printf("OUT %d", t + 1);
-        }
-    }
-
-    // 2. Grid Kurva Respons Frekuensi (y = 25..63, h = 39)
-    int16_t gx = 2, gy = 25, gw = 156, gh = 39;
-    canvas.fillRoundRect(gx, gy, gw, gh, 3, COLOR_METER_BG);
-    canvas.drawRoundRect(gx, gy, gw, gh, 3, COLOR_CARD_BORDER);
-
-    // Grid halus
-    for (int px = 28; px < gw; px += 26) {
-        canvas.drawFastVLine(gx + px, gy + 1, gh - 2, 0x08A3);
-    }
-    for (int py = 10; py < gh; py += 10) {
-        canvas.drawFastHLine(gx + 1, gy + py, gw - 2, 0x08A3);
-    }
-
-    // Evaluasi dan Gambar Kurva
-    float fs = (float)dspEngine.getSampleRate();
-    if (fs < 40000.0f) fs = 48000.0f;
-    CrossoverCascade hpf, lpf;
-    hpf.configure(true, cfg.out[ch].hpf.enabled, cfg.out[ch].hpf.freq, fs, cfg.out[ch].hpf.type, cfg.out[ch].hpf.slope);
-    lpf.configure(false, cfg.out[ch].lpf.enabled, cfg.out[ch].lpf.freq, fs, cfg.out[ch].lpf.type, cfg.out[ch].lpf.slope);
-
-    int16_t prevY = -1;
-    for (int16_t px = 0; px < gw - 2; px++) {
-        float f = 20.0f * powf(1000.0f, (float)px / (float)(gw - 2));
-        float mag = hpf.getMagnitudeDb(f, fs) + lpf.getMagnitudeDb(f, fs);
-        if (isnan(mag) || isinf(mag)) mag = -40.0f;
-        if (mag < -40.0f) mag = -40.0f;
-        if (mag > 6.0f)  mag = 6.0f;
-
-        int16_t py = gy + gh - 4 - (int16_t)((mag + 40.0f) / 46.0f * (gh - 8));
-        if (py < gy + 1) py = gy + 1;
-        if (py > gy + gh - 2) py = gy + gh - 2;
-
-        if (prevY >= 0) {
-            canvas.drawLine(gx + 1 + px - 1, prevY, gx + 1 + px, py, COLOR_CH_MID);
-        }
-        prevY = py;
-    }
-
-    // Titik lingkaran cutoff
-    if (cfg.out[ch].hpf.enabled) {
-        float hpf_f = cfg.out[ch].hpf.freq;
-        if (hpf_f < 20.0f) hpf_f = 20.0f;
-        float hpf_x_ratio = log10f(hpf_f / 20.0f) / 3.0f;
-        if (!isnan(hpf_x_ratio) && hpf_x_ratio >= 0.0f && hpf_x_ratio <= 1.0f) {
-            int16_t cx = gx + 1 + (int16_t)(hpf_x_ratio * (gw - 2));
-            if (cx >= gx + 1 && cx <= gx + gw - 2) {
-                canvas.drawCircle(cx, gy + gh / 2 - 2, 3, COLOR_CYAN);
-            }
-        }
-    }
-    if (cfg.out[ch].lpf.enabled) {
-        float lpf_f = cfg.out[ch].lpf.freq;
-        if (lpf_f < 20.0f) lpf_f = 20.0f;
-        float lpf_x_ratio = log10f(lpf_f / 20.0f) / 3.0f;
-        if (!isnan(lpf_x_ratio) && lpf_x_ratio >= 0.0f && lpf_x_ratio <= 1.0f) {
-            int16_t cx = gx + 1 + (int16_t)(lpf_x_ratio * (gw - 2));
-            if (cx >= gx + 1 && cx <= gx + gw - 2) {
-                canvas.drawCircle(cx, gy + gh / 2 - 2, 3, COLOR_CH_MID);
-            }
-        }
-    }
-
-    // 3. Dua Kotak Parameter di Bawah: HPF (Kiri) dan LPF (Kanan)
-    int16_t cardY = 65;
-    int16_t cardH = 50;
-    const char* typeNames[3] = {"Butt", "Link-R", "Bessel"};
-
-    // --- KARTU HPF (KIRI) ---
-    canvas.fillRoundRect(2, cardY, 76, cardH, 3, COLOR_CARD_BG);
-    canvas.drawRoundRect(2, cardY, 76, cardH, 3, COLOR_CARD_BORDER);
-
-    // Baris 1: HPF Title + Switch ON/OFF (Field 1)
-    canvas.setTextSize(1);
-    canvas.setTextColor(COLOR_WHITE);
-    canvas.setCursor(5, cardY + 3);
-    canvas.print("HPF");
-
-    int16_t hpfSwX = 42, hpfSwY = cardY + 2, hpfSwW = 33, hpfSwH = 10;
-    bool hpfOn = cfg.out[ch].hpf.enabled;
-    if (_xoverEditField == 1) {
-        canvas.drawRoundRect(hpfSwX, hpfSwY, hpfSwW, hpfSwH, 2, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-    }
-    canvas.fillRoundRect(hpfSwX + 1, hpfSwY + 1, hpfSwW - 2, hpfSwH - 2, 1, hpfOn ? 0x0B85 : 0x2124);
-    canvas.setTextColor(hpfOn ? COLOR_METER_GRN : COLOR_GRAY);
-    canvas.setCursor(hpfSwX + (hpfOn ? 9 : 6), hpfSwY + 1);
-    canvas.print(hpfOn ? "ON" : "OFF");
-
-    // Baris 2: Freq (Field 2)
-    int16_t hpfFreqY = cardY + 13;
-    if (_xoverEditField == 2) {
-        canvas.drawRoundRect(4, hpfFreqY, 72, 11, 2, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-    }
-    canvas.setTextColor(COLOR_GRAY);
-    canvas.setCursor(6, hpfFreqY + 2);
-    canvas.print("F:");
-    canvas.setTextColor((_xoverEditField == 2 && _inEditMode) ? COLOR_METER_GRN : COLOR_WHITE);
-    canvas.setCursor(20, hpfFreqY + 2);
-    if (cfg.out[ch].hpf.freq >= 1000.0f) canvas.printf("%.2fkHz", cfg.out[ch].hpf.freq / 1000.0f);
-    else canvas.printf("%d Hz", (int)cfg.out[ch].hpf.freq);
-
-    // Baris 3: Tipe Filter (Field 3)
-    int16_t hpfTypeY = cardY + 25;
-    if (_xoverEditField == 3) {
-        canvas.drawRoundRect(4, hpfTypeY, 72, 11, 2, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-    }
-    canvas.setTextColor(COLOR_GRAY);
-    canvas.setCursor(6, hpfTypeY + 2);
-    canvas.print("T:");
-    canvas.setTextColor((_xoverEditField == 3 && _inEditMode) ? COLOR_METER_GRN : COLOR_WHITE);
-    canvas.setCursor(20, hpfTypeY + 2);
-    canvas.print(typeNames[cfg.out[ch].hpf.type % 3]);
-
-    // Baris 4: Slope Filter (Field 4)
-    int16_t hpfSlopeY = cardY + 37;
-    if (_xoverEditField == 4) {
-        canvas.drawRoundRect(4, hpfSlopeY, 72, 11, 2, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-    }
-    canvas.setTextColor(COLOR_GRAY);
-    canvas.setCursor(6, hpfSlopeY + 2);
-    canvas.print("S:");
-    canvas.setTextColor((_xoverEditField == 4 && _inEditMode) ? COLOR_METER_GRN : COLOR_WHITE);
-    canvas.setCursor(20, hpfSlopeY + 2);
-    canvas.printf("%d dB/okt", cfg.out[ch].hpf.slope);
-
-    // --- KARTU LPF (KANAN) ---
-    canvas.fillRoundRect(82, cardY, 76, cardH, 3, COLOR_CARD_BG);
-    canvas.drawRoundRect(82, cardY, 76, cardH, 3, COLOR_CARD_BORDER);
-
-    // Baris 1: LPF Title + Switch ON/OFF (Field 5)
-    canvas.setTextColor(COLOR_WHITE);
-    canvas.setCursor(85, cardY + 3);
-    canvas.print("LPF");
-
-    int16_t lpfSwX = 122, lpfSwY = cardY + 2, lpfSwW = 33, lpfSwH = 10;
-    bool lpfOn = cfg.out[ch].lpf.enabled;
-    if (_xoverEditField == 5) {
-        canvas.drawRoundRect(lpfSwX, lpfSwY, lpfSwW, lpfSwH, 2, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-    }
-    canvas.fillRoundRect(lpfSwX + 1, lpfSwY + 1, lpfSwW - 2, lpfSwH - 2, 1, lpfOn ? 0x0B85 : 0x2124);
-    canvas.setTextColor(lpfOn ? COLOR_METER_GRN : COLOR_GRAY);
-    canvas.setCursor(lpfSwX + (lpfOn ? 9 : 6), lpfSwY + 1);
-    canvas.print(lpfOn ? "ON" : "OFF");
-
-    // Baris 2: Freq (Field 6)
-    int16_t lpfFreqY = cardY + 13;
-    if (_xoverEditField == 6) {
-        canvas.drawRoundRect(84, lpfFreqY, 72, 11, 2, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-    }
-    canvas.setTextColor(COLOR_GRAY);
-    canvas.setCursor(86, lpfFreqY + 2);
-    canvas.print("F:");
-    canvas.setTextColor((_xoverEditField == 6 && _inEditMode) ? COLOR_METER_GRN : COLOR_WHITE);
-    canvas.setCursor(100, lpfFreqY + 2);
-    if (cfg.out[ch].lpf.freq >= 1000.0f) canvas.printf("%.2fkHz", cfg.out[ch].lpf.freq / 1000.0f);
-    else canvas.printf("%d Hz", (int)cfg.out[ch].lpf.freq);
-
-    // Baris 3: Tipe Filter (Field 7)
-    int16_t lpfTypeY = cardY + 25;
-    if (_xoverEditField == 7) {
-        canvas.drawRoundRect(84, lpfTypeY, 72, 11, 2, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-    }
-    canvas.setTextColor(COLOR_GRAY);
-    canvas.setCursor(86, lpfTypeY + 2);
-    canvas.print("T:");
-    canvas.setTextColor((_xoverEditField == 7 && _inEditMode) ? COLOR_METER_GRN : COLOR_WHITE);
-    canvas.setCursor(100, lpfTypeY + 2);
-    canvas.print(typeNames[cfg.out[ch].lpf.type % 3]);
-
-    // Baris 4: Slope Filter (Field 8)
-    int16_t lpfSlopeY = cardY + 37;
-    if (_xoverEditField == 8) {
-        canvas.drawRoundRect(84, lpfSlopeY, 72, 11, 2, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-    }
-    canvas.setTextColor(COLOR_GRAY);
-    canvas.setCursor(86, lpfSlopeY + 2);
-    canvas.print("S:");
-    canvas.setTextColor((_xoverEditField == 8 && _inEditMode) ? COLOR_METER_GRN : COLOR_WHITE);
-    canvas.setCursor(100, lpfSlopeY + 2);
-    canvas.printf("%d dB/okt", cfg.out[ch].lpf.slope);
-
-    renderFooterBar(_inEditMode ? "O:Ubah" : "O:Pilih", _inEditMode ? "SW:Simpan" : "SW:Edit", _inEditMode ? "K0:Batal" : "K0:Back");
+// Slope yang valid per tipe filter (sesuai CrossoverCascade::configure)
+static int validSlopes(uint8_t type, const uint8_t** list) {
+    static const uint8_t bw[6]  = {6, 12, 18, 24, 36, 48};
+    static const uint8_t lr[4]  = {12, 24, 36, 48};
+    static const uint8_t bes[3] = {12, 18, 24};
+    if (type == FILTER_LINKWITZ_RILEY) { *list = lr; return 4; }
+    if (type == FILTER_BESSEL) { *list = bes; return 3; }
+    *list = bw;
+    return 6;
+}
+// Geser slope ke nilai valid terdekat (dipakai saat tipe filter diganti)
+static uint8_t fixSlope(uint8_t type, uint8_t slope) {
+    const uint8_t* l;
+    int n = validSlopes(type, &l);
+    uint8_t best = l[0];
+    for (int i = 0; i < n; i++) if (abs((int)l[i] - (int)slope) < abs((int)best - (int)slope)) best = l[i];
+    return best;
 }
 
-// ============================================================================
-// 5. LAYAR PEQ LENGKAP — INPUT A/B & OUTPUT 1..4 DENGAN SEMUA PARAMETER
-// ============================================================================
+#define COLOR_HPF COLOR_CYAN
+#define COLOR_LPF COLOR_ORANGE
+
+// Kurva crossover (HPF x LPF) dengan area terisi dan penanda frekuensi potong
+static void drawXoverCurve(const OutputChannelConfig& oc, int highlight, int16_t gx, int16_t gy, int16_t gw, int16_t gh) {
+    canvas.fillRoundRect(gx, gy, gw, gh, 3, COLOR_METER_BG);
+    canvas.drawRoundRect(gx, gy, gw, gh, 3, COLOR_CARD_BORDER);
+    const float decades[3] = {100.0f, 1000.0f, 10000.0f};
+    for (int d = 0; d < 3; d++) {
+        int16_t x = gx + 1 + (int16_t)(log10f(decades[d] / 20.0f) / 3.0f * (gw - 2));
+        canvas.drawFastVLine(x, gy + 1, gh - 2, RGB(22, 32, 52));
+    }
+    const float fs = 48000.0f;
+    CrossoverCascade hpf, lpf;
+    hpf.configure(true, oc.hpf.enabled, oc.hpf.freq, fs, oc.hpf.type, oc.hpf.slope);
+    lpf.configure(false, oc.lpf.enabled, oc.lpf.freq, fs, oc.lpf.type, oc.lpf.slope);
+
+    // 0 dB di 1/4 tinggi dari atas, -40 dB di dasar
+    int16_t top = gy + 3, bottom = gy + gh - 3;
+    int16_t zeroY = top + (bottom - top) / 6;
+    canvas.drawFastHLine(gx + 1, zeroY, gw - 2, RGB(40, 55, 80));
+    const uint16_t fillCol = blend565(COLOR_CH_MID, COLOR_METER_BG, 60);
+    int16_t prevX = -1, prevY = 0;
+    for (int16_t px = 0; px <= gw - 3; px += 2) {
+        float f = 20.0f * powf(1000.0f, (float)px / (float)(gw - 3));
+        float mag = hpf.getMagnitudeDb(f, fs) + lpf.getMagnitudeDb(f, fs);
+        if (isnan(mag) || isinf(mag) || mag < -40.0f) mag = -40.0f;
+        if (mag > 3.0f) mag = 3.0f;
+        int16_t y = zeroY - (int16_t)(mag / 40.0f * (float)(bottom - zeroY)); // 0 dB = zeroY, -40 dB = dasar
+        if (y < top) y = top;
+        if (y > bottom) y = bottom;
+        int16_t x = gx + 1 + px;
+        canvas.drawFastVLine(x, y, bottom - y + 1, fillCol);
+        canvas.drawFastVLine(x + 1, y, bottom - y + 1, fillCol);
+        if (prevX >= 0) canvas.drawLine(prevX, prevY, x, y, COLOR_CH_MID);
+        prevX = x;
+        prevY = y;
+    }
+    // Penanda frekuensi potong
+    const XoverFilterConfig* fl[2] = {&oc.hpf, &oc.lpf};
+    const uint16_t fc[2] = {COLOR_HPF, COLOR_LPF};
+    for (int i = 0; i < 2; i++) {
+        if (!fl[i]->enabled) continue;
+        float f = fl[i]->freq < 20.0f ? 20.0f : fl[i]->freq;
+        int16_t x = gx + 1 + (int16_t)(log10f(f / 20.0f) / 3.0f * (gw - 2));
+        bool hl = (highlight == i);
+        canvas.drawFastVLine(x, top, bottom - top, blend565(fc[i], COLOR_METER_BG, hl ? 200 : 90));
+        canvas.fillCircle(x, zeroY + 4, hl ? 4 : 2, fc[i]);
+    }
+}
+
+void TftDisplay::renderCrossoverScreen() {
+    const DspPreset& cfg = dspEngine.getConfig();
+    bool pair = (cfg.setup.out_mode == 0);
+    int rows = outRowCount(pair);
+    if (_xoverCh < 0 || _xoverCh >= rows) _xoverCh = 0;
+    static const char* typeShort[3] = {"BW", "LR", "Bessel"};
+    static const char* typeLong[3]  = {"Butterworth", "Linkwitz-R", "Bessel"};
+
+    // ---------------- LANGKAH 1: PILIH OUTPUT ----------------
+    if (_xoverLevel == 0) {
+        renderHeaderBar("Crossover", "Pilih Output", COLOR_WHITE, true);
+        int16_t cardH = pair ? 46 : 47;
+        for (int r = 0; r < rows; r++) {
+            int ch = outRowChannel(pair, r);
+            const OutputChannelConfig& oc = cfg.out[ch];
+            int16_t x = pair ? 2 : (2 + (r % 2) * 80);
+            int16_t w = pair ? 156 : 76;
+            int16_t y = pair ? (15 + r * 50) : (15 + (r / 2) * 50);
+            bool sel = (_xoverCh == r);
+            uint16_t col = outColor(ch);
+            char label[12], buf[16];
+            outRowLabel(label, sizeof(label), pair, r);
+
+            canvas.fillRoundRect(x, y, w, cardH, 5, sel ? blend565(col, COLOR_BG, 60) : COLOR_CARD_BG);
+            canvas.drawRoundRect(x, y, w, cardH, 5, sel ? col : blend565(col, COLOR_BG, 80));
+            canvas.fillRoundRect(x + 3, y + 4, 3, cardH - 8, 1, col);
+            canvas.setTextColor(sel ? COLOR_WHITE : col);
+            canvas.setCursor(x + 10, y + 5);
+            canvas.print(label);
+
+            const XoverFilterConfig* fl[2] = {&oc.hpf, &oc.lpf};
+            for (int i = 0; i < 2; i++) {
+                canvas.setTextColor(fl[i]->enabled ? (i == 0 ? COLOR_HPF : COLOR_LPF) : COLOR_GRAY);
+                canvas.setCursor(x + 10, y + 18 + i * 12);
+                if (fl[i]->enabled) {
+                    // format ringkas agar muat di kartu 76 px: 80Hz / 2.5k
+                    if (fl[i]->freq >= 1000.0f) snprintf(buf, sizeof(buf), "%.1fk", fl[i]->freq / 1000.0f);
+                    else snprintf(buf, sizeof(buf), "%dHz", (int)lroundf(fl[i]->freq));
+                    canvas.printf("%s %s", i == 0 ? "HP" : "LP", buf);
+                } else {
+                    canvas.print(i == 0 ? "HP OFF" : "LP OFF");
+                }
+            }
+        }
+        renderFooterBar("O:Output", "SW:Buka", "K0:Menu");
+        return;
+    }
+
+    int ch = outRowChannel(pair, _xoverCh);
+    const OutputChannelConfig& oc = cfg.out[ch];
+    char label[12], hdr[24];
+    outRowLabel(label, sizeof(label), pair, _xoverCh);
+
+    // ---------------- LANGKAH 2: PILIH HPF / LPF ----------------
+    if (_xoverLevel == 1) {
+        snprintf(hdr, sizeof(hdr), "XO %s", label);
+        renderHeaderBar(hdr, "HPF / LPF", outColor(ch), true);
+        drawXoverCurve(oc, _xoverFilter, 2, 14, 156, 56);
+
+        const XoverFilterConfig* fl[2] = {&oc.hpf, &oc.lpf};
+        const char* names[2] = {"HPF", "LPF"};
+        const uint16_t fc[2] = {COLOR_HPF, COLOR_LPF};
+        for (int i = 0; i < 2; i++) {
+            int16_t x = 2 + i * 80;
+            bool sel = (_xoverFilter == i);
+            const XoverFilterConfig& f = *fl[i];
+            char buf[16];
+            canvas.fillRoundRect(x, 73, 76, 41, 5, sel ? blend565(fc[i], COLOR_BG, 55) : COLOR_CARD_BG);
+            canvas.drawRoundRect(x, 73, 76, 41, 5, sel ? fc[i] : COLOR_CARD_BORDER);
+            canvas.setTextColor(sel ? COLOR_WHITE : fc[i]);
+            canvas.setCursor(x + 6, 77);
+            canvas.print(names[i]);
+            canvas.fillRoundRect(x + 46, 76, 26, 10, 3, f.enabled ? COLOR_METER_GRN : COLOR_DARK_GRAY);
+            canvas.setTextColor(f.enabled ? COLOR_BG : COLOR_WHITE);
+            canvas.setCursor(x + (f.enabled ? 53 : 50), 77);
+            canvas.print(f.enabled ? "ON" : "OFF");
+            fmtFreq(buf, sizeof(buf), f.freq);
+            canvas.setTextColor(f.enabled ? COLOR_WHITE : COLOR_GRAY);
+            canvas.setCursor(x + 6, 90);
+            canvas.print(buf);
+            canvas.setTextColor(f.enabled ? blend565(COLOR_WHITE, fc[i], 120) : COLOR_DARK_GRAY);
+            canvas.setCursor(x + 6, 102);
+            canvas.printf("%s %ddB", typeShort[f.type % 3], f.slope);
+        }
+        renderFooterBar("O:Pilih", "SW:Edit", "K0:Back");
+        return;
+    }
+
+    // ---------------- LANGKAH 3: EDIT FILTER ----------------
+    const XoverFilterConfig& f = (_xoverFilter == 0) ? oc.hpf : oc.lpf;
+    uint16_t fcol = (_xoverFilter == 0) ? COLOR_HPF : COLOR_LPF;
+    snprintf(hdr, sizeof(hdr), "%s %s", label, _xoverFilter == 0 ? "HPF" : "LPF");
+    renderHeaderBar(hdr, "", outColor(ch), true);
+    drawXoverCurve(oc, _xoverFilter, 2, 14, 156, 30);
+
+    char vals[4][16];
+    snprintf(vals[0], sizeof(vals[0]), "%s", f.enabled ? "ON" : "OFF");
+    fmtFreq(vals[1], sizeof(vals[1]), f.freq);
+    snprintf(vals[2], sizeof(vals[2]), "%s", typeLong[f.type % 3]);
+    snprintf(vals[3], sizeof(vals[3]), "%d dB/okt", f.slope);
+    const char* labels[4] = {"Status", "Frekuensi", "Tipe", "Slope"};
+    for (int r = 0; r < 4; r++) {
+        bool sel = (_xoverEditField == r);
+        uint16_t vcol = (r == 0) ? (f.enabled ? COLOR_METER_GRN : COLOR_GRAY) : 0;
+        drawRow(47 + r * 17, 15, fcol, labels[r], vals[r], sel, sel && _inEditMode, r > 0 && !f.enabled, vcol);
+    }
+    if (_inEditMode) renderFooterBar("O:Ubah", "SW:OK", "K0:Batal");
+    else renderFooterBar("O:Pilih", _xoverEditField == 0 ? "SW:ON/OFF" : "SW:Ubah", "K0:Back");
+}
+
+// Warna per band PEQ (1..8)
+static const uint16_t kBandColors[8] = {
+    RGB(255, 90, 90), RGB(255, 140, 0), RGB(255, 210, 0), RGB(60, 220, 110),
+    RGB(0, 214, 190), RGB(60, 170, 255), RGB(176, 120, 255), RGB(255, 64, 200)};
+
+static bool peqBandActive(const PeqBandConfig& p) { return p.enabled && !p.bypass; }
+// Band benar-benar mengubah suara? (aktif DAN gain bukan 0 dB, atau tipe Notch)
+static bool peqBandEffective(const PeqBandConfig& p) {
+    return peqBandActive(p) && (p.type == PEQ_NOTCH || fabsf(p.gain_db) >= 0.05f);
+}
+// Status yang jujur: AKTIF hanya bila band memang mengubah suara
+static const char* peqStatusText(const PeqBandConfig& p) {
+    if (!p.enabled) return "OFF";
+    if (p.bypass) return "BYPASS";
+    return peqBandEffective(p) ? "AKTIF" : "FLAT";
+}
+static uint16_t peqStatusColor(const PeqBandConfig& p) {
+    if (!p.enabled) return COLOR_GRAY;
+    if (p.bypass) return COLOR_ORANGE;
+    return peqBandEffective(p) ? COLOR_METER_GRN : COLOR_CH_HIGH;
+}
+
+// Kurva respons PEQ + titik band (dipakai langkah 2 & 3)
+static void drawPeqCurve(const PeqBandConfig* bands, int numBands, int selBand,
+                         int16_t gx, int16_t gy, int16_t gw, int16_t gh) {
+    canvas.fillRoundRect(gx, gy, gw, gh, 3, COLOR_METER_BG);
+    canvas.drawRoundRect(gx, gy, gw, gh, 3, COLOR_CARD_BORDER);
+    const float decades[3] = {100.0f, 1000.0f, 10000.0f};
+    for (int d = 0; d < 3; d++) {
+        int16_t x = gx + 1 + (int16_t)(log10f(decades[d] / 20.0f) / 3.0f * (gw - 2));
+        canvas.drawFastVLine(x, gy + 1, gh - 2, RGB(22, 32, 52));
+    }
+    int16_t zeroY = gy + gh / 2;
+    for (int x = gx + 2; x < gx + gw - 2; x += 4) canvas.drawFastHLine(x, zeroY, 2, RGB(40, 55, 80));
+
+    const float fs = 48000.0f;
+    Biquad bqs[8];
+    bool any = false;
+    for (int b = 0; b < numBands; b++) {
+        const PeqBandConfig& p = bands[b];
+        if (!peqBandActive(p)) continue;
+        any = true;
+        if (p.type == PEQ_LOW_SHELF) bqs[b].setLowShelf(p.freq, fs, p.gain_db, p.q);
+        else if (p.type == PEQ_HIGH_SHELF) bqs[b].setHighShelf(p.freq, fs, p.gain_db, p.q);
+        else if (p.type == PEQ_NOTCH) bqs[b].setNotch(p.freq, fs, p.q);
+        else bqs[b].setPeaking(p.freq, fs, p.gain_db, p.q);
+    }
+
+    const float range = (float)(gh / 2 - 3);           // +-15 dB penuh tinggi grafik
+    const uint16_t lineCol = COLOR_CYAN, fillCol = blend565(COLOR_CYAN, COLOR_METER_BG, 55);
+    int16_t prevX = -1, prevY = zeroY;
+    for (int16_t px = 0; px <= gw - 3; px += 2) {
+        float totalDb = 0.0f;
+        if (any) {
+            float f = 20.0f * powf(1000.0f, (float)px / (float)(gw - 3));
+            for (int b = 0; b < numBands; b++) {
+                if (peqBandActive(bands[b])) totalDb += bqs[b].getMagnitudeDb(f, fs);
+            }
+            if (isnan(totalDb) || isinf(totalDb)) totalDb = 0.0f;
+            if (totalDb < -15.0f) totalDb = -15.0f;
+            if (totalDb > 15.0f) totalDb = 15.0f;
+        }
+        int16_t x = gx + 1 + px;
+        int16_t y = zeroY - (int16_t)(totalDb / 15.0f * range);
+        // Isi area antara kurva dan garis 0 dB
+        if (y != zeroY) {
+            canvas.drawFastVLine(x, (y < zeroY) ? y : zeroY, abs(y - zeroY), fillCol);
+            canvas.drawFastVLine(x + 1, (y < zeroY) ? y : zeroY, abs(y - zeroY), fillCol);
+        }
+        if (prevX >= 0) canvas.drawLine(prevX, prevY, x, y, lineCol);
+        prevX = x;
+        prevY = y;
+    }
+
+    // Titik band: aktif = berwarna, mati/bypass = abu-abu, dipilih = besar dengan nomor
+    for (int b = 0; b < numBands; b++) {
+        const PeqBandConfig& p = bands[b];
+        float pf = (p.freq < 20.0f) ? 20.0f : p.freq;
+        int16_t nx = gx + 1 + (int16_t)(log10f(pf / 20.0f) / 3.0f * (gw - 2));
+        float g = peqBandActive(p) ? p.gain_db : 0.0f;
+        if (p.type == PEQ_NOTCH) g = 0.0f;
+        if (g < -15.0f) g = -15.0f;
+        if (g > 15.0f) g = 15.0f;
+        int16_t ny = zeroY - (int16_t)(g / 15.0f * range);
+        uint16_t bc = peqBandEffective(p) ? kBandColors[b] : COLOR_DARK_GRAY;
+        if (b == selBand) {
+            canvas.fillCircle(nx, ny, 5, bc);
+            canvas.drawCircle(nx, ny, 6, COLOR_WHITE);
+            canvas.setTextColor(COLOR_BG);
+            canvas.setCursor(nx - 2, ny - 3);
+            canvas.print(b + 1);
+        } else {
+            canvas.fillCircle(nx, ny, 2, bc);
+        }
+    }
+}
+
 void TftDisplay::renderPeqScreen() {
     const DspPreset& cfg = dspEngine.getConfig();
     bool isPairMode = (cfg.setup.out_mode == 0);
@@ -891,280 +988,121 @@ void TftDisplay::renderPeqScreen() {
     if (_peqTarget < 0) _peqTarget = 0;
     if (_peqTarget >= maxTargets) _peqTarget = maxTargets - 1;
 
-    bool isInput = (_peqTarget < 2);
-    uint8_t in_ch = _peqTarget;
-    uint8_t out_ch = isPairMode ? ((_peqTarget - 2) * 2) : (_peqTarget - 2);
+    static const char* pairNames[4] = {"IN A", "IN B", "OUT 1-2", "OUT 3-4"};
+    static const char* indNames[6]  = {"IN A", "IN B", "OUT 1", "OUT 2", "OUT 3", "OUT 4"};
+    const uint16_t pairCols[4] = {COLOR_CH_INA, COLOR_CH_INB, COLOR_CH_SUB, COLOR_CH_MID};
+    const uint16_t indCols[6]  = {COLOR_CH_INA, COLOR_CH_INB, COLOR_CH_SUB, COLOR_CH_LOW, COLOR_CH_MID, COLOR_CH_HIGH};
+    auto targetName = [&](int t) { return isPairMode ? pairNames[t] : indNames[t]; };
+    auto targetCol  = [&](int t) { return isPairMode ? pairCols[t] : indCols[t]; };
+    auto targetBands = [&](int t, int& n) -> const PeqBandConfig* {
+        if (t < 2) { n = 4; return cfg.in[t].peq; }
+        n = 8;
+        return cfg.out[isPairMode ? (t - 2) * 2 : (t - 2)].peq;
+    };
 
-    int numBands = isInput ? 4 : 8;
+    // ---------------- LANGKAH 1: PILIH KANAL ----------------
+    if (_peqLevel == 0) {
+        renderHeaderBar("PEQ", "Pilih Kanal", COLOR_WHITE, true);
+        for (int t = 0; t < maxTargets; t++) {
+            int16_t x = 2 + (t % 2) * 80;
+            int16_t y = 15 + (t / 2) * 33;
+            bool isSel = (_peqTarget == t);
+            uint16_t col = targetCol(t);
+            int n;
+            const PeqBandConfig* bands = targetBands(t, n);
+            int active = 0;
+            for (int b = 0; b < n; b++) if (peqBandEffective(bands[b])) active++;
+
+            canvas.fillRoundRect(x, y, 76, 30, 5, isSel ? blend565(col, COLOR_BG, 60) : COLOR_CARD_BG);
+            canvas.drawRoundRect(x, y, 76, 30, 5, isSel ? col : blend565(col, COLOR_BG, 80));
+            canvas.fillRoundRect(x + 3, y + 4, 3, 22, 1, col);
+            canvas.setTextColor(isSel ? COLOR_WHITE : col);
+            canvas.setCursor(x + 10, y + 6);
+            canvas.print(targetName(t));
+            canvas.setTextColor(active ? COLOR_CH_LOW : COLOR_GRAY);
+            canvas.setCursor(x + 10, y + 18);
+            if (active) canvas.printf("Aktif: %d", active);
+            else canvas.print("Flat");
+        }
+        renderFooterBar("O:Kanal", "SW:Buka", "K0:Menu");
+        return;
+    }
+
+    int numBands;
+    const PeqBandConfig* bands = targetBands(_peqTarget, numBands);
     if (_peqBand < 0) _peqBand = 0;
     if (_peqBand >= numBands) _peqBand = numBands - 1;
-    uint8_t b = _peqBand;
+    const PeqBandConfig& p = bands[_peqBand];
+    uint16_t bandCol = kBandColors[_peqBand];
+    static const char* typeNames[4] = {"Peak", "Low Shelf", "High Shelf", "Notch"};
+    const char* status = peqStatusText(p);
 
-    const PeqBandConfig& actP = isInput ? cfg.in[in_ch].peq[b] : cfg.out[out_ch].peq[b];
+    char hdr[24], tag[12], fbuf[16];
+    snprintf(hdr, sizeof(hdr), "PEQ %s", targetName(_peqTarget));
+    snprintf(tag, sizeof(tag), "Band %d/%d", _peqBand + 1, numBands);
+    renderHeaderBar(hdr, tag, targetCol(_peqTarget), true);
 
-    // Header: "< PEQ: " + Channel Name + "Bnd X/Y"
-    char bandTag[12];
-    snprintf(bandTag, sizeof(bandTag), "Bnd %d/%d", b + 1, numBands);
+    // ---------------- LANGKAH 2: PILIH BAND ----------------
+    if (_peqLevel == 1) {
+        drawPeqCurve(bands, numBands, _peqBand, 2, 14, 156, 54);
 
-    drawArrowBack(4, 3, COLOR_CYAN);
-    canvas.setTextSize(1);
-    canvas.setTextColor(COLOR_WHITE);
-    canvas.setCursor(14, 2);
-    canvas.print("PEQ: ");
-
-    char chName[12];
-    if (isInput) {
-        snprintf(chName, sizeof(chName), "%s", in_ch == 0 ? "IN A" : "IN B");
-        canvas.setTextColor(COLOR_CYAN);
-    } else {
-        if (isPairMode) {
-            snprintf(chName, sizeof(chName), "%s", out_ch == 0 ? "OUT 1-2" : "OUT 3-4");
-        } else {
-            snprintf(chName, sizeof(chName), "OUT %d", out_ch + 1);
-        }
-        canvas.setTextColor(COLOR_CH_MID);
-    }
-    canvas.print(chName);
-
-    canvas.setTextColor(actP.bypass ? COLOR_ALERT_RED : COLOR_GRAY);
-    canvas.setCursor(156 - strlen(bandTag) * 6, 2);
-    canvas.print(bandTag);
-    canvas.drawFastHLine(0, 11, 160, COLOR_CARD_BORDER);
-
-    // 1. Channel Tabs Bar (y = 13..23, h = 11) - Field 0
-    if (isPairMode) {
-        const char* pairTabs[4] = {"IN A", "IN B", "OUT 1-2", "OUT 3-4"};
-        int16_t tabW = 37;
-        for (int t = 0; t < 4; t++) {
-            int16_t tx = 2 + t * 39;
-            bool isTabSel = (_peqTarget == t);
-            if (isTabSel && _peqEditField == 0) {
-                canvas.fillRoundRect(tx, 13, tabW, 11, 2, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-                canvas.setTextColor(COLOR_BG);
-            } else if (isTabSel) {
-                canvas.drawRoundRect(tx, 13, tabW, 11, 2, COLOR_CYAN);
-                canvas.setTextColor(COLOR_WHITE);
-            } else {
-                canvas.fillRoundRect(tx, 13, tabW, 11, 2, COLOR_CARD_BG);
-                canvas.setTextColor(COLOR_GRAY);
-            }
-            canvas.setCursor(tx + 2, 15);
-            canvas.print(pairTabs[t]);
-        }
-    } else {
-        const char* indTabs[6] = {"IN A", "IN B", "O 1", "O 2", "O 3", "O 4"};
-        int16_t tabW = 24;
-        for (int t = 0; t < 6; t++) {
-            int16_t tx = 2 + t * 26;
-            bool isTabSel = (_peqTarget == t);
-            if (isTabSel && _peqEditField == 0) {
-                canvas.fillRoundRect(tx, 13, tabW, 11, 2, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-                canvas.setTextColor(COLOR_BG);
-            } else if (isTabSel) {
-                canvas.drawRoundRect(tx, 13, tabW, 11, 2, COLOR_CYAN);
-                canvas.setTextColor(COLOR_WHITE);
-            } else {
-                canvas.fillRoundRect(tx, 13, tabW, 11, 2, COLOR_CARD_BG);
-                canvas.setTextColor(COLOR_GRAY);
-            }
-            canvas.setCursor(tx + 2, 15);
-            canvas.print(indTabs[t]);
-        }
-    }
-
-    // 2. Grid Kurva Respons Frekuensi PEQ (y = 25..55, h = 31)
-    int16_t gx = 2, gy = 25, gw = 156, gh = 31;
-    canvas.fillRoundRect(gx, gy, gw, gh, 2, COLOR_METER_BG);
-    canvas.drawRoundRect(gx, gy, gw, gh, 2, COLOR_CARD_BORDER);
-
-    int16_t zeroY = gy + gh / 2;
-    for (int x = gx + 2; x < gx + gw - 2; x += 4) {
-        canvas.drawFastHLine(x, zeroY, 2, 0x18C4);
-    }
-
-    float fs = (float)dspEngine.getSampleRate();
-    if (fs < 40000.0f) fs = 48000.0f;
-
-    // Periksa apakah ada band aktif yang tidak flat \u2014 jika tidak ada, hanya gambar garis datar
-    bool hasCurve = false;
-    for (int band = 0; band < numBands && !hasCurve; band++) {
-        const PeqBandConfig& p = isInput ? cfg.in[in_ch].peq[band] : cfg.out[out_ch].peq[band];
-        if (p.enabled && !p.bypass && fabsf(p.gain_db) > 0.05f) hasCurve = true;
-    }
-
-    if (!hasCurve) {
-        // Flat response \u2014 hanya satu garis horizontal, 0 CPU
-        canvas.drawFastHLine(gx + 1, zeroY, gw - 2, COLOR_CYAN);
-    } else {
-        // Sample setiap STEP pixel, interpolasi linear antar titik (154 -> ~52 evaluasi)
-        const int STEP = 3;
-        Biquad bqs[8];
-        for (int band = 0; band < numBands; band++) {
-            const PeqBandConfig& p = isInput ? cfg.in[in_ch].peq[band] : cfg.out[out_ch].peq[band];
-            if (p.enabled && !p.bypass) {
-                if (p.type == PEQ_LOW_SHELF) bqs[band].setLowShelf(p.freq, fs, p.gain_db, p.q);
-                else if (p.type == PEQ_HIGH_SHELF) bqs[band].setHighShelf(p.freq, fs, p.gain_db, p.q);
-                else if (p.type == PEQ_NOTCH) bqs[band].setNotch(p.freq, fs, p.q);
-                else bqs[band].setPeaking(p.freq, fs, p.gain_db, p.q);
-            } else {
-                bqs[band].setPassthrough();
-            }
+        // Chip nomor band berwarna
+        int16_t chipW = (numBands == 8) ? 17 : 36;
+        int16_t chipGap = (numBands == 8) ? 19 : 39;
+        int16_t x0 = 2 + (156 - (numBands - 1) * chipGap - chipW) / 2;
+        for (int b = 0; b < numBands; b++) {
+            int16_t x = x0 + b * chipGap;
+            bool sel = (b == _peqBand);
+            uint16_t bc = peqBandEffective(bands[b]) ? kBandColors[b] : COLOR_DARK_GRAY;
+            if (sel) canvas.fillRoundRect(x, 71, chipW, 11, 3, bc);
+            else canvas.drawRoundRect(x, 71, chipW, 11, 3, bc);
+            canvas.setTextColor(sel ? COLOR_BG : bc);
+            canvas.setCursor(x + chipW / 2 - 2, 73);
+            canvas.print(b + 1);
         }
 
-        // Hitung respons pada titik-titik sample saja, lalu drawLine antar titik
-        // Gunakan log-space freq dengan incremental multiplier (no powf per pixel)
-        float log_f_mul = powf(1000.0f, (float)STEP / (float)(gw - 2));
-        float f = 20.0f;
+        // Ringkasan band terpilih
+        canvas.fillRoundRect(2, 85, 156, 29, 4, blend565(bandCol, COLOR_BG, 35));
+        canvas.drawRoundRect(2, 85, 156, 29, 4, bandCol);
+        canvas.setTextColor(COLOR_WHITE);
+        canvas.setCursor(7, 89);
+        canvas.printf("Band %d  %s", _peqBand + 1, typeNames[p.type & 3]);
+        uint16_t stCol = peqStatusColor(p);
+        int16_t sw = (int16_t)strlen(status) * 6 + 6;
+        canvas.fillRoundRect(153 - sw, 88, sw, 10, 3, stCol);
+        canvas.setTextColor(COLOR_BG);
+        canvas.setCursor(156 - sw, 89);
+        canvas.print(status);
+        fmtFreq(fbuf, sizeof(fbuf), p.freq);
+        canvas.setTextColor(blend565(COLOR_WHITE, bandCol, 150));
+        canvas.setCursor(7, 102);
+        if (p.type == PEQ_NOTCH) canvas.printf("%s  Q %.1f", fbuf, p.q);
+        else canvas.printf("%s %+.1fdB Q%.1f", fbuf, p.gain_db, p.q);
 
-        int16_t prevX = gx + 1, prevY_c = zeroY;
-        for (int16_t px = 0; px < gw - 2; px += STEP) {
-            float totalDb = 0.0f;
-            for (int band = 0; band < numBands; band++) {
-                const PeqBandConfig& p = isInput ? cfg.in[in_ch].peq[band] : cfg.out[out_ch].peq[band];
-                if (p.enabled && !p.bypass && fabsf(p.gain_db) > 0.05f) {
-                    totalDb += bqs[band].getMagnitudeDb(f, fs);
-                }
-            }
-
-            if (isnan(totalDb) || isinf(totalDb)) totalDb = 0.0f;
-            if (totalDb < -15.0f) totalDb = -15.0f;
-            if (totalDb >  15.0f) totalDb =  15.0f;
-
-            int16_t curX = gx + 1 + px;
-            int16_t curY_c = zeroY - (int16_t)(totalDb / 18.0f * (gh / 2 - 2));
-            if (curY_c < gy + 1) curY_c = gy + 1;
-            if (curY_c > gy + gh - 2) curY_c = gy + gh - 2;
-
-            if (px > 0) {
-                canvas.drawLine(prevX, prevY_c, curX, curY_c, COLOR_CYAN);
-            }
-            prevX = curX;
-            prevY_c = curY_c;
-            f *= log_f_mul;
-        }
+        renderFooterBar("O:Band", "SW:Edit", "K0:Kanal");
+        return;
     }
 
-
-    // Node Titik Band pada kurva
-    for (int band = 0; band < numBands; band++) {
-        const PeqBandConfig& p = isInput ? cfg.in[in_ch].peq[band] : cfg.out[out_ch].peq[band];
-        float pf = p.freq;
-        if (pf < 20.0f) pf = 20.0f;
-        float x_ratio = log10f(pf / 20.0f) / 3.0f;
-        if (!isnan(x_ratio) && x_ratio >= 0.0f && x_ratio <= 1.0f) {
-            int16_t nx = gx + 1 + (int16_t)(x_ratio * (gw - 2));
-            float g = p.gain_db;
-            if (isnan(g) || isinf(g)) g = 0.0f;
-            if (g < -15.0f) g = -15.0f;
-            if (g > 15.0f) g = 15.0f;
-            int16_t ny = zeroY - (int16_t)(g / 18.0f * (gh / 2 - 2));
-            if (ny < gy + 2) ny = gy + 2;
-            if (ny > gy + gh - 3) ny = gy + gh - 3;
-
-            if (band == b) {
-                canvas.fillCircle(nx, ny, 4, COLOR_CYAN);
-                canvas.setTextColor(COLOR_BG);
-                canvas.setCursor(nx - 2, ny - 3);
-                canvas.print(band + 1);
-            } else {
-                canvas.fillCircle(nx, ny, 3, 0x1927);
-                canvas.drawCircle(nx, ny, 3, COLOR_CYAN_DIM);
-                canvas.setTextColor(COLOR_GRAY);
-                canvas.setCursor(nx - 2, ny - 3);
-                canvas.print(band + 1);
-            }
-        }
+    // ---------------- LANGKAH 3: EDIT BAND ----------------
+    drawPeqCurve(bands, numBands, _peqBand, 2, 14, 156, 30);
+    char vals[5][16];
+    fmtFreq(vals[0], sizeof(vals[0]), p.freq);
+    if (p.type == PEQ_NOTCH) snprintf(vals[1], sizeof(vals[1]), "-");
+    else snprintf(vals[1], sizeof(vals[1]), "%+.1f dB", p.gain_db);
+    snprintf(vals[2], sizeof(vals[2]), "%.2f", p.q);
+    snprintf(vals[3], sizeof(vals[3]), "%s", typeNames[p.type & 3]);
+    snprintf(vals[4], sizeof(vals[4]), "%s", status);
+    const char* labels[5] = {"Frekuensi", "Gain", "Q (lebar)", "Tipe", "Status"};
+    for (int r = 0; r < 5; r++) {
+        bool sel = (_peqEditField == r);
+        bool dim = (r == 1 && p.type == PEQ_NOTCH);
+        uint16_t vcol = 0;
+        if (r == 4) vcol = peqStatusColor(p);
+        drawRow(46 + r * 14, 13, bandCol, labels[r], vals[r], sel, sel && _inEditMode, dim, vcol);
     }
 
-    // 3. Band Tabs Row (y = 57..67, h = 11) - Field 1
-    int16_t bTabW = isInput ? 37 : 18;
-    int16_t bTabSpacing = isInput ? 39 : 20;
-    for (int band = 0; band < numBands; band++) {
-        int16_t tx = 2 + band * bTabSpacing;
-        bool isThisBand = (band == b);
-        if (isThisBand && _peqEditField == 1) {
-            canvas.fillRoundRect(tx, 57, bTabW, 11, 2, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-            canvas.setTextColor(COLOR_BG);
-        } else if (isThisBand) {
-            canvas.fillRoundRect(tx, 57, bTabW, 11, 2, COLOR_CYAN);
-            canvas.setTextColor(COLOR_BG);
-        } else {
-            canvas.fillRoundRect(tx, 57, bTabW, 11, 2, COLOR_CARD_BG);
-            canvas.setTextColor(COLOR_GRAY);
-        }
-        canvas.setCursor(tx + (isInput ? 12 : 6), 59);
-        canvas.print(band + 1);
-    }
-
-    // 4. Parameter Cards: Freq, Gain, Q (y = 69..94, h = 25)
-    // Card 1: Freq (Field 2)
-    canvas.fillRoundRect(2, 69, 48, 25, 3, COLOR_CARD_BG);
-    if (_peqEditField == 2) canvas.drawRoundRect(2, 69, 48, 25, 3, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-    else canvas.drawRoundRect(2, 69, 48, 25, 3, COLOR_CARD_BORDER);
-
-    canvas.setTextColor(COLOR_GRAY);
-    canvas.setCursor(5, 71); canvas.print("Freq");
-    canvas.setTextColor((_peqEditField == 2 && _inEditMode) ? COLOR_METER_GRN : COLOR_WHITE);
-    canvas.setCursor(5, 82);
-    if (actP.freq >= 1000.0f) canvas.printf("%.2fk", actP.freq / 1000.0f);
-    else canvas.printf("%dHz", (int)actP.freq);
-
-    // Card 2: Gain (Field 3)
-    canvas.fillRoundRect(53, 69, 54, 25, 3, COLOR_CARD_BG);
-    if (_peqEditField == 3) canvas.drawRoundRect(53, 69, 54, 25, 3, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-    else canvas.drawRoundRect(53, 69, 54, 25, 3, COLOR_CARD_BORDER);
-
-    canvas.setTextColor(COLOR_GRAY);
-    canvas.setCursor(56, 71); canvas.print("Gain");
-    canvas.setTextColor((_peqEditField == 3 && _inEditMode) ? COLOR_METER_GRN : COLOR_CYAN);
-    canvas.setCursor(56, 82);
-    canvas.printf("%+.1fdB", actP.gain_db);
-
-    // Card 3: Q Factor (Field 4)
-    canvas.fillRoundRect(110, 69, 48, 25, 3, COLOR_CARD_BG);
-    if (_peqEditField == 4) canvas.drawRoundRect(110, 69, 48, 25, 3, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-    else canvas.drawRoundRect(110, 69, 48, 25, 3, COLOR_CARD_BORDER);
-
-    canvas.setTextColor(COLOR_GRAY);
-    canvas.setCursor(113, 71); canvas.print("Q");
-    canvas.setTextColor((_peqEditField == 4 && _inEditMode) ? COLOR_METER_GRN : COLOR_WHITE);
-    canvas.setCursor(113, 82);
-    canvas.printf("%.1f", actP.q);
-
-    // 5. Tipe Filter Pills (Field 5) & Bypass Toggle Button (Field 6) (y = 96..112, h = 16)
-    // Tipe Filter
-    const char* typePills[4] = {"Pk", "Lo-S", "Hi-S", "Ntch"};
-    int16_t pillX[4]         = {2, 28, 56, 84};
-    int16_t pillW[4]         = {25, 27, 27, 26};
-
-    if (_peqEditField == 5) {
-        canvas.drawRoundRect(1, 95, 111, 18, 2, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-    }
-
-    for (int pt = 0; pt < 4; pt++) {
-        bool isTypeSel = (actP.type == pt);
-        if (isTypeSel) {
-            canvas.fillRoundRect(pillX[pt], 97, pillW[pt], 14, 2, COLOR_CYAN);
-            canvas.setTextColor(COLOR_BG);
-        } else {
-            canvas.fillRoundRect(pillX[pt], 97, pillW[pt], 14, 2, COLOR_CARD_BG);
-            canvas.setTextColor(COLOR_GRAY);
-        }
-        canvas.setCursor(pillX[pt] + 2, 100);
-        canvas.print(typePills[pt]);
-    }
-
-    // Bypass Button (Field 6)
-    int16_t bypX = 114, bypY = 96, bypW = 44, bypH = 16;
-    if (_peqEditField == 6) {
-        canvas.drawRoundRect(bypX, bypY, bypW, bypH, 3, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-    }
-    canvas.fillRoundRect(bypX + 1, bypY + 1, bypW - 2, bypH - 2, 2, actP.bypass ? 0x6000 : 0x0280);
-    canvas.setTextColor(actP.bypass ? COLOR_ALERT_RED : COLOR_METER_GRN);
-    canvas.setCursor(bypX + 5, bypY + 4);
-    canvas.print(actP.bypass ? "BYPASS" : "ACTIVE");
-
-    renderFooterBar(_inEditMode ? "O:Ubah" : "O:Pilih", _inEditMode ? "SW:Simpan" : "SW:Edit", _inEditMode ? "K0:Batal" : "K0:Back");
+    if (_inEditMode) renderFooterBar("O:Ubah", "SW:OK", "K0:Batal");
+    else renderFooterBar("O:Pilih", _peqEditField == 4 ? "SW:Ganti" : "SW:Ubah", "K0:Band");
 }
 
 // ============================================================================
@@ -1174,194 +1112,273 @@ void TftDisplay::renderLimiterScreen() {
     renderHeaderBar("Limiter", "Proteksi", COLOR_WHITE, true);
     const DspPreset& cfg = dspEngine.getConfig();
     VuMeterData m = dspEngine.getMeterData();
-    bool isPairMode = (cfg.setup.out_mode == 0);
+    bool pair = (cfg.setup.out_mode == 0);
 
-    int16_t yStart = 16;
-    for (int i = 0; i < 4; i++) {
-        int16_t y = yStart + i * 24;
-        bool isSel = (_subItemIndex == i);
+    for (int r = 0; r < outRowCount(pair); r++) {
+        int ch = outRowChannel(pair, r);
+        int16_t y = 15 + r * 23;
+        const LimiterConfig& lim = cfg.out[ch].limiter;
+        char label[12], val[16];
+        outRowLabel(label, sizeof(label), pair, r);
+        if (lim.enabled) snprintf(val, sizeof(val), "%+.1f dB", lim.threshold_db);
+        else snprintf(val, sizeof(val), "OFF");
+        bool sel = (_subItemIndex == r);
+        drawRow(y, 21, outColor(ch), label, val, sel, sel && _inEditMode, !lim.enabled);
 
-        if (isSel) canvas.drawRoundRect(2, y, 156, 22, 3, COLOR_CYAN);
-        else canvas.fillRoundRect(2, y, 156, 22, 3, COLOR_CARD_BG);
-
-        canvas.setTextSize(1);
-        canvas.setTextColor(COLOR_CH_MID);
-        canvas.setCursor(6, y + 3);
-        if (isPairMode) {
-            canvas.printf("OUT %s", (i < 2) ? "1-2" : "3-4");
-        } else {
-            canvas.printf("OUT %d", i + 1);
-        }
-
-        canvas.setTextColor(COLOR_WHITE);
-        canvas.setCursor(76, y + 3);
-        canvas.printf("Thr:%+.1fdB", cfg.out[i].limiter.threshold_db);
-
-        // Meter Gain Reduction
-        canvas.fillRect(6, y + 13, 144, 4, COLOR_DARK_GRAY);
-        float gr = m.limiter_gr_db[i];
+        // Meter gain reduction (kuning) di dasar baris
+        canvas.fillRect(12, y + 16, 140, 2, COLOR_METER_BG);
+        float gr = m.limiter_gr_db[ch];
         if (gr < 0.0f) {
-            int16_t gw = (int16_t)((-gr / 30.0f) * 144);
-            if (gw > 144) gw = 144;
-            canvas.fillRect(6, y + 13, gw, 4, COLOR_LIM_BADGE);
+            int16_t gw = (int16_t)((-gr / 20.0f) * 140);
+            if (gw > 140) gw = 140;
+            canvas.fillRect(12, y + 16, gw, 2, COLOR_LIM_BADGE);
         }
     }
-    renderFooterBar(_inEditMode ? "O:Ubah" : "O:Pilih", _inEditMode ? "SW:Simpan" : "SW:Edit", _inEditMode ? "K0:Batal" : "K0:Back");
+    canvas.setTextColor(COLOR_GRAY);
+    canvas.setCursor(80 - 25 * 3, 107);
+    canvas.print("Tahan SW = Limiter ON/OFF");
+    renderFooterBar(_inEditMode ? "O:Ubah" : "O:Pilih", _inEditMode ? "SW:OK" : "SW:Edit", _inEditMode ? "K0:Batal" : "K0:Back");
 }
 
 void TftDisplay::renderDelayScreen() {
     renderHeaderBar("Delay", "Time Align", COLOR_WHITE, true);
     const DspPreset& cfg = dspEngine.getConfig();
-    bool isPairMode = (cfg.setup.out_mode == 0);
+    bool pair = (cfg.setup.out_mode == 0);
 
-    int16_t yStart = 16;
-    for (int i = 0; i < 4; i++) {
-        int16_t y = yStart + i * 24;
-        bool isSel = (_subItemIndex == i);
+    for (int r = 0; r < outRowCount(pair); r++) {
+        int ch = outRowChannel(pair, r);
+        int16_t y = 15 + r * 23;
+        const DelayConfig& d = cfg.out[ch].delay;
+        float c = 331.3f + 0.606f * d.temp_c;
+        char label[12], val[20];
+        outRowLabel(label, sizeof(label), pair, r);
+        snprintf(val, sizeof(val), "%.2fms %.2fm", d.delay_ms, d.delay_ms * 0.001f * c);
+        bool sel = (_subItemIndex == r);
+        drawRow(y, 21, outColor(ch), label, val, sel, sel && _inEditMode, false, d.delay_ms > 0.0f ? 0 : COLOR_GRAY);
+    }
+    canvas.setTextColor(COLOR_GRAY);
+    canvas.setCursor(80 - 21 * 3, 107);
+    canvas.print("Tahan SW = reset 0 ms");
+    renderFooterBar(_inEditMode ? "O:Ubah" : "O:Pilih", _inEditMode ? "SW:OK" : "SW:Edit", _inEditMode ? "K0:Batal" : "K0:Back");
+}
 
-        if (isSel) canvas.drawRoundRect(2, y, 156, 22, 3, COLOR_CYAN);
-        else canvas.fillRoundRect(2, y, 156, 22, 3, COLOR_CARD_BG);
+// ============================================================================
+// LAYAR PINK NOISE / GENERATOR SINYAL UJI
+// ============================================================================
+void TftDisplay::applyTone() {
+    dspEngine.setTestSignal(_toneOn, _toneType, _toneFreq, _toneLevelDb, _toneTarget);
+}
+
+void TftDisplay::renderPinkNoiseScreen() {
+    renderHeaderBar("Pink Noise", "Sinyal Uji", COLOR_WHITE, true);
+
+    const char* labels[5] = {"Status", "Sinyal", "Level", "Output", "Frekuensi"};
+    const uint16_t rowCol[5] = {COLOR_METER_GRN, COLOR_MAGENTA, COLOR_CH_LOW, COLOR_CH_HIGH, COLOR_CH_INB};
+    for (int r = 0; r < 5; r++) {
+        int16_t y = 15 + r * 20;
+        bool isSel = (_subItemIndex == r);
+        bool editing = isSel && _inEditMode;
+        bool disabled = (r == 4 && _toneType == 1); // frekuensi hanya untuk sine
+
+        canvas.fillRoundRect(2, y, 156, 18, 4, isSel ? blend565(rowCol[r], COLOR_BG, 50) : COLOR_CARD_BG);
+        canvas.drawRoundRect(2, y, 156, 18, 4, editing ? COLOR_METER_GRN : (isSel ? rowCol[r] : COLOR_CARD_BORDER));
+        canvas.fillRoundRect(5, y + 4, 3, 10, 1, disabled ? COLOR_DARK_GRAY : rowCol[r]);
 
         canvas.setTextSize(1);
-        canvas.setTextColor(COLOR_CH_MID);
-        canvas.setCursor(6, y + 3);
-        if (isPairMode) {
-            canvas.printf("OUT %s", (i < 2) ? "1-2" : "3-4");
-        } else {
-            canvas.printf("OUT %d", i + 1);
+        canvas.setTextColor(disabled ? COLOR_DARK_GRAY : COLOR_WHITE);
+        canvas.setCursor(12, y + 5);
+        canvas.print(labels[r]);
+
+        canvas.setTextColor(editing ? COLOR_METER_GRN : (disabled ? COLOR_DARK_GRAY : rowCol[r]));
+        canvas.setCursor(78, y + 5);
+        switch (r) {
+            case 0:
+                canvas.fillRoundRect(110, y + 3, 40, 12, 3, _toneOn ? COLOR_METER_GRN : COLOR_DARK_GRAY);
+                canvas.setTextColor(_toneOn ? COLOR_BG : COLOR_WHITE);
+                canvas.setCursor(_toneOn ? 124 : 121, y + 5);
+                canvas.print(_toneOn ? "ON" : "OFF");
+                break;
+            case 1: canvas.print(_toneType == 1 ? "Pink Noise" : "Sine"); break;
+            case 2: {
+                canvas.printf("%+.0f dB", _toneLevelDb);
+                // Bar level -60..0 dB
+                int16_t w = (int16_t)((_toneLevelDb + 60.0f) / 60.0f * 30.0f);
+                canvas.drawRect(124, y + 6, 30, 6, COLOR_DARK_GRAY);
+                if (w > 0) canvas.fillRect(124, y + 6, w, 6, editing ? COLOR_METER_GRN : COLOR_CH_LOW);
+                break;
+            }
+            case 3:
+                if (_toneTarget < 0) canvas.print("Semua Out");
+                else canvas.printf("Out %d", _toneTarget + 1);
+                break;
+            case 4:
+                if (disabled) canvas.print("-");
+                else if (_toneFreq >= 1000.0f) canvas.printf("%.2f kHz", _toneFreq / 1000.0f);
+                else canvas.printf("%d Hz", (int)_toneFreq);
+                break;
         }
-
-        float c = 331.3f + 0.606f * cfg.out[i].delay.temp_c;
-        float dist_m = (cfg.out[i].delay.delay_ms * 0.001f) * c;
-
-        canvas.setTextColor(COLOR_WHITE);
-        canvas.setCursor(6, y + 12);
-        canvas.printf("%.2f ms (%.2fm)", cfg.out[i].delay.delay_ms, dist_m);
     }
-    renderFooterBar(_inEditMode ? "O:Ubah" : "O:Pilih", _inEditMode ? "SW:Simpan" : "SW:Edit", _inEditMode ? "K0:Batal" : "K0:Back");
+
+    renderFooterBar(_inEditMode ? "O:Ubah" : "O:Pilih", _inEditMode ? "SW:OK" : "SW:Ubah", "K0:Back");
+}
+
+// ============================================================================
+// LAYAR TENTANG PERANGKAT
+// ============================================================================
+void TftDisplay::renderAboutScreen() {
+    renderHeaderBar("Tentang Perangkat", "", COLOR_WHITE, true);
+    canvas.setTextSize(1);
+
+    // Kartu judul dengan gradien
+    for (int16_t yy = 14; yy < 42; yy++) {
+        canvas.drawFastHLine(4, yy, 152, blend565(RGB(20, 70, 140), RGB(90, 20, 110), (uint8_t)((yy - 14) * 255 / 27)));
+    }
+    canvas.drawRoundRect(3, 13, 154, 30, 4, COLOR_CYAN);
+    canvas.setTextColor(COLOR_WHITE);
+    canvas.setCursor(80 - 14 * 3, 18);
+    canvas.print("DLMS AUDIO DSP");
+    canvas.setTextColor(RGB(170, 230, 255));
+    canvas.setCursor(80 - 21 * 3, 30);
+    canvas.print("Processor 2 In/4 Out");
+
+    // Pembuat
+    canvas.setTextColor(COLOR_GRAY);
+    canvas.setCursor(6, 47);
+    canvas.print("Pembuat");
+    canvas.setTextColor(COLOR_ORANGE);
+    canvas.setCursor(6, 57);
+    canvas.print("MUSHAWIR ODEGOA");
+    canvas.drawFastHLine(6, 67, 148, COLOR_CARD_BORDER);
+
+    // Info teknis
+    uint32_t up = (uint32_t)(esp_timer_get_time() / 1000000ULL);
+    char upBuf[16];
+    snprintf(upBuf, sizeof(upBuf), "%02lu:%02lu:%02lu",
+             (unsigned long)(up / 3600), (unsigned long)((up / 60) % 60), (unsigned long)(up % 60));
+    const char* keys[4] = {"Firmware", "Chip", "Audio", "Uptime"};
+    const char* vals[4] = {"v1.0", "ESP32-S3", "48kHz 32bit", upBuf};
+    const uint16_t kc[4] = {COLOR_CH_INA, COLOR_CH_HIGH, COLOR_CH_MID, COLOR_CH_LOW};
+    for (int i = 0; i < 4; i++) {
+        int16_t y = 71 + i * 11;
+        canvas.setTextColor(kc[i]);
+        canvas.setCursor(6, y);
+        canvas.print(keys[i]);
+        canvas.setTextColor(COLOR_WHITE);
+        canvas.setCursor(66, y);
+        canvas.print(vals[i]);
+    }
+
+    renderFooterBar("", "", "K0:Back");
 }
 
 void TftDisplay::renderPolarityScreen() {
-    renderHeaderBar("Polarity Phase", "0 / 180", COLOR_WHITE, true);
+    renderHeaderBar("Polarity", "Fase 0/180", COLOR_WHITE, true);
     const DspPreset& cfg = dspEngine.getConfig();
-    bool isPairMode = (cfg.setup.out_mode == 0);
+    bool pair = (cfg.setup.out_mode == 0);
 
-    int16_t yStart = 16;
-    for (int i = 0; i < 4; i++) {
-        int16_t y = yStart + i * 24;
-        bool isSel = (_subItemIndex == i);
-
-        if (isSel) canvas.drawRoundRect(2, y, 156, 22, 3, COLOR_CYAN);
-        else canvas.fillRoundRect(2, y, 156, 22, 3, COLOR_CARD_BG);
-
-        canvas.setTextSize(1);
-        canvas.setTextColor(COLOR_CH_MID);
-        canvas.setCursor(6, y + 6);
-        if (isPairMode) {
-            canvas.printf("OUT %d (Pair %s)", i + 1, (i < 2) ? "1-2" : "3-4");
-        } else {
-            canvas.printf("OUT %d (%s)", i + 1, cfg.out[i].name);
-        }
-
-        bool inv = cfg.out[i].polarity_invert;
-        canvas.setTextColor(inv ? COLOR_CH_SUB : COLOR_CH_MID);
-        canvas.setCursor(106, y + 6);
-        canvas.printf("%s", inv ? "INV 180" : "NORM 0");
+    for (int r = 0; r < outRowCount(pair); r++) {
+        int ch = outRowChannel(pair, r);
+        bool inv = cfg.out[ch].polarity_invert;
+        char label[12];
+        outRowLabel(label, sizeof(label), pair, r);
+        drawRow(15 + r * 23, 21, outColor(ch), label, inv ? "INVERT 180" : "NORMAL 0",
+                _subItemIndex == r, false, false, inv ? COLOR_ORANGE : COLOR_METER_GRN);
     }
-    renderFooterBar("O:Kanal", "SW:Balik", "K0:Back");
+    renderFooterBar("O:Pilih", "SW:Balik", "K0:Back");
 }
 
 void TftDisplay::renderPresetScreen() {
-    renderHeaderBar("Preset", "10 Slot", COLOR_WHITE, true);
+    char tag[12];
+    snprintf(tag, sizeof(tag), "Slot %d/10", _presetSlotSel);
+    renderHeaderBar("Preset", tag, COLOR_WHITE, true);
 
-    // Tentukan jendela scroll 5 item (topSlot = 1..6)
+    // Jendela 5 baris (slot 1..10)
     int topSlot = _presetSlotSel - 2;
     if (topSlot < 1) topSlot = 1;
     if (topSlot > 6) topSlot = 6;
-
-    int16_t yStart = 15;
     for (int i = 0; i < 5; i++) {
         uint8_t slot = topSlot + i;
-        int16_t y = yStart + i * 19;
-        bool isSel = (_presetSlotSel == slot);
-        bool isCurrentActive = (slot == storageManager.getCurrentSlot());
-
-        char slotName[16];
+        char slotName[16], label[20];
         storageManager.getSlotName(slot, slotName, sizeof(slotName));
-
-        // Background item
-        canvas.fillRoundRect(2, y, 149, 17, 3, isSel ? 0x0185 : COLOR_CARD_BG);
-        if (isSel) {
-            canvas.drawRoundRect(2, y, 149, 17, 3, COLOR_CYAN);
-        } else {
-            canvas.drawRoundRect(2, y, 149, 17, 3, COLOR_CARD_BORDER);
-        }
-
-        // Teks Slot & Nama
-        canvas.setTextSize(1);
-        canvas.setTextColor(isSel ? COLOR_CYAN : COLOR_WHITE);
-        canvas.setCursor(6, y + 5);
-        canvas.printf("%02d: %s", slot, slotName);
-
-        // Badge Status [AKTIF]
-        if (isCurrentActive) {
-            canvas.fillRoundRect(106, y + 3, 42, 11, 2, 0x0280);
-            canvas.setTextColor(COLOR_METER_GRN);
-            canvas.setCursor(110, y + 5);
-            canvas.print("AKTIF");
-        }
+        slotName[12] = '\0';
+        snprintf(label, sizeof(label), "%02d %s", slot, slotName);
+        bool active = (slot == storageManager.getCurrentSlot());
+        drawRow(15 + i * 20, 18, active ? COLOR_METER_GRN : COLOR_ORANGE, label, active ? "AKTIF" : "",
+                _presetSlotSel == slot, false, false, COLOR_METER_GRN);
     }
 
-    // Scrollbar di sebelah kanan (x = 154..157, y = 15..110)
-    canvas.drawFastVLine(155, 15, 95, COLOR_DARK_GRAY);
-    int16_t thumbY = 15 + (int16_t)((float)(_presetSlotSel - 1) / 9.0f * (95 - 20));
-    canvas.fillRoundRect(154, thumbY, 3, 20, 1, COLOR_CYAN);
-
-    // Modal dialog konfirmasi LOAD / SIMPAN / BATAL jika _presetActionActive
+    // Dialog aksi slot: daftar Muat / Simpan / Ganti nama / Batal
     if (_presetActionActive) {
-        int16_t mx = 8, my = 30, mw = 144, mh = 66;
-        canvas.fillRoundRect(mx, my, mw, mh, 4, 0x0842);
-        canvas.drawRoundRect(mx, my, mw, mh, 4, COLOR_CYAN);
-
-        char slotName[16];
+        char slotName[16], title[24];
         storageManager.getSlotName(_presetSlotSel, slotName, sizeof(slotName));
-
-        // Judul Modal
-        canvas.setTextSize(1);
+        slotName[12] = '\0';
+        canvas.fillRoundRect(6, 16, 148, 97, 6, COLOR_BG);
+        canvas.drawRoundRect(6, 16, 148, 97, 6, COLOR_ORANGE);
+        snprintf(title, sizeof(title), "%02d %s", _presetSlotSel, slotName);
         canvas.setTextColor(COLOR_WHITE);
-        canvas.setCursor(mx + 8, my + 6);
-        canvas.printf("Pilih Aksi Slot %02d", _presetSlotSel);
-        canvas.drawFastHLine(mx + 4, my + 17, mw - 8, COLOR_CARD_BORDER);
-
-        // 3 Tombol Aksi: [ LOAD ] [ SIMPAN ] [ BATAL ]
-        const char* actLabels[3] = {"LOAD", "SIMPAN", "BATAL"};
-        int16_t actX[3] = {mx + 8, mx + 50, mx + 98};
-        int16_t actW[3] = {38, 44, 38};
-
-        for (int a = 0; a < 3; a++) {
-            bool isActSel = (_presetActionChoice == a);
-            if (isActSel) {
-                canvas.fillRoundRect(actX[a], my + 24, actW[a], 18, 3, (a == 1) ? COLOR_METER_GRN : COLOR_CYAN);
-                canvas.setTextColor(COLOR_BG);
-            } else {
-                canvas.fillRoundRect(actX[a], my + 24, actW[a], 18, 3, COLOR_CARD_BG);
-                canvas.drawRoundRect(actX[a], my + 24, actW[a], 18, 3, COLOR_CARD_BORDER);
-                canvas.setTextColor(COLOR_WHITE);
-            }
-            canvas.setCursor(actX[a] + 4, my + 29);
-            canvas.print(actLabels[a]);
+        canvas.setCursor(80 - (int16_t)strlen(title) * 3, 21);
+        canvas.print(title);
+        const char* acts[4] = {"Muat preset", "Simpan ke slot", "Ganti nama", "Batal"};
+        const uint16_t ac[4] = {COLOR_CYAN, COLOR_METER_GRN, COLOR_ORANGE, COLOR_GRAY};
+        for (int i = 0; i < 4; i++) {
+            int16_t y = 32 + i * 20;
+            bool sel = (_presetActionChoice == i);
+            canvas.fillRoundRect(12, y, 136, 17, 4, sel ? blend565(ac[i], COLOR_BG, 70) : COLOR_CARD_BG);
+            canvas.drawRoundRect(12, y, 136, 17, 4, sel ? ac[i] : COLOR_CARD_BORDER);
+            canvas.fillRoundRect(15, y + 4, 3, 9, 1, ac[i]);
+            canvas.setTextColor(sel ? COLOR_WHITE : ac[i]);
+            canvas.setCursor(22, y + 5);
+            canvas.print(acts[i]);
         }
-
-        // Keterangan di bawah tombol
-        canvas.setTextColor(COLOR_GRAY);
-        canvas.setCursor(mx + 10, my + 49);
-        if (_presetActionChoice == 0) canvas.print("Muat ke DSP aktif");
-        else if (_presetActionChoice == 1) canvas.print("Simpan DSP ke slot");
-        else canvas.print("Batal / kembali");
+        renderFooterBar("O:Pilih", "SW:OK", "K0:Batal");
+        return;
     }
 
-    renderFooterBar(_presetActionActive ? "O:Aksi" : "O:Slot", _presetActionActive ? "SW:Pilih" : "SW:Aksi", _presetActionActive ? "K0:Batal" : "K0:Menu");
+    // Editor nama preset
+    if (_renameActive) {
+        canvas.fillRoundRect(4, 20, 152, 88, 6, COLOR_BG);
+        canvas.drawRoundRect(4, 20, 152, 88, 6, COLOR_ORANGE);
+        canvas.setTextColor(COLOR_WHITE);
+        char title[20];
+        snprintf(title, sizeof(title), "Nama Slot %02d", _presetSlotSel);
+        canvas.setCursor(80 - (int16_t)strlen(title) * 3, 25);
+        canvas.print(title);
+
+        // 12 kotak huruf, kotak aktif berbingkai hijau
+        for (int i = 0; i < 12; i++) {
+            int16_t x = 8 + i * 12;
+            bool cur = (i == _renamePos);
+            char c = _renameBuf[i] ? _renameBuf[i] : ' ';
+            canvas.fillRoundRect(x, 38, 11, 16, 2, cur ? RGB(60, 40, 10) : COLOR_CARD_BG);
+            if (cur) canvas.drawRoundRect(x, 38, 11, 16, 2, COLOR_METER_GRN);
+            canvas.setTextColor(cur ? COLOR_METER_GRN : COLOR_WHITE);
+            canvas.setCursor(x + 3, 42);
+            canvas.print(c == ' ' ? '_' : c);
+        }
+        // Pratinjau huruf sebelum / sesudah (membantu tahu arah putar)
+        int ci = nameCharIndex(_renameBuf[_renamePos]);
+        int n = (int)strlen(kNameChars);
+        canvas.setTextSize(2);
+        for (int k = -2; k <= 2; k++) {
+            char c = kNameChars[((ci + k) % n + n) % n];
+            canvas.setTextColor(k == 0 ? COLOR_ORANGE : (abs(k) == 1 ? COLOR_GRAY : COLOR_DARK_GRAY));
+            canvas.setCursor(80 + k * 22 - 6, 62);
+            canvas.print(c == ' ' ? '_' : c);
+        }
+        canvas.setTextSize(1);
+        canvas.setTextColor(COLOR_GRAY);
+        canvas.setCursor(80 - 21 * 3, 86);
+        canvas.print("SW=lanjut  K0=mundur");
+        canvas.setTextColor(COLOR_METER_GRN);
+        canvas.setCursor(80 - 16 * 3, 96);
+        canvas.print("Tahan SW: SIMPAN");
+        renderFooterBar("O:Huruf", "SW:Lanjut", "K0:Back");
+        return;
+    }
+
+    renderFooterBar("O:Slot", "SW:Aksi", "K0:Menu");
 }
+
 
 void TftDisplay::renderSetupScreen() {
     renderHeaderBar("Setup", "WiFi dan Web", COLOR_WHITE, true);
@@ -1409,61 +1426,53 @@ void TftDisplay::renderSetupScreen() {
         canvas.setCursor(126, 26); canvas.print("klien");
     }
 
-    // 2. Card: Mode WiFi (y = 43..60, h = 17) - Row 0
-    canvas.fillRoundRect(2, 43, 156, 17, 3, COLOR_CARD_BG);
-    if (_subItemIndex == 0) canvas.drawRoundRect(2, 43, 156, 17, 3, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-    else canvas.drawRoundRect(2, 43, 156, 17, 3, COLOR_CARD_BORDER);
-
-    canvas.setTextColor(COLOR_WHITE);
-    canvas.setCursor(6, 48); canvas.print("Mode WiFi");
-
-    const char* wifiModes[3] = {"Off", "AP", "Station"};
-    int16_t mX[3] = {76, 102, 126};
-    int16_t mW[3] = {24, 22, 30};
-    for (int m = 0; m < 3; m++) {
-        bool isModeActive = (cfg.setup.wifi_mode == m);
-        if (isModeActive) {
-            canvas.fillRoundRect(mX[m], 45, mW[m], 13, 2, COLOR_CYAN);
-            canvas.setTextColor(COLOR_BG);
-        } else {
-            canvas.fillRoundRect(mX[m], 45, mW[m], 13, 2, 0x1105);
-            canvas.setTextColor(COLOR_GRAY);
-        }
-        canvas.setCursor(mX[m] + 2, 48);
-        canvas.print(wifiModes[m]);
+    // Baris 0: Mode WiFi (pill Off / AP / Station)
+    drawRow(44, 16, COLOR_CYAN, "Mode WiFi", "", _subItemIndex == 0, _subItemIndex == 0 && _inEditMode);
+    const char* wifiModes[3] = {"Off", "AP", "STA"};
+    for (int md = 0; md < 3; md++) {
+        int16_t mx = 82 + md * 25;
+        bool on = (cfg.setup.wifi_mode == md);
+        canvas.fillRoundRect(mx, 47, 23, 10, 3, on ? COLOR_CYAN : COLOR_METER_BG);
+        canvas.setTextColor(on ? COLOR_BG : COLOR_GRAY);
+        canvas.setCursor(mx + 12 - (int16_t)strlen(wifiModes[md]) * 3, 48);
+        canvas.print(wifiModes[md]);
     }
+    // Baris 1-3
+    drawRow(62, 16, COLOR_CH_HIGH, "Akses web", cfg.setup.web_access == 0 ? "Penuh" : "Lihat saja",
+            _subItemIndex == 1, _subItemIndex == 1 && _inEditMode);
+    drawRow(80, 16, COLOR_CH_INB, "Password web", "admin123", _subItemIndex == 2, false);
+    drawRow(98, 16, COLOR_ALERT_RED, "Reset Sistem", "Kode PIN", _subItemIndex == 3, false, false, COLOR_MUTE_BADGE);
 
-    // 3. Card: Akses web (y = 62..77, h = 15) - Row 1
-    canvas.fillRoundRect(2, 62, 156, 15, 3, COLOR_CARD_BG);
-    if (_subItemIndex == 1) canvas.drawRoundRect(2, 62, 156, 15, 3, _inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
-    else canvas.drawRoundRect(2, 62, 156, 15, 3, COLOR_CARD_BORDER);
-
-    canvas.setTextColor(COLOR_WHITE);
-    canvas.setCursor(6, 65); canvas.print("Akses web");
-    canvas.setTextColor(COLOR_CYAN);
-    canvas.setCursor(110, 65);
-    canvas.print(cfg.setup.web_access == 0 ? "Penuh >" : "Lihat >");
-
-    // 4. Card: Password web (y = 79..94, h = 15) - Row 2
-    canvas.fillRoundRect(2, 79, 156, 15, 3, COLOR_CARD_BG);
-    if (_subItemIndex == 2) canvas.drawRoundRect(2, 79, 156, 15, 3, COLOR_CYAN);
-    else canvas.drawRoundRect(2, 79, 156, 15, 3, COLOR_CARD_BORDER);
-
-    canvas.setTextColor(COLOR_WHITE);
-    canvas.setCursor(6, 82); canvas.print("Password web");
-    canvas.setTextColor(COLOR_GRAY);
-    canvas.setCursor(102, 82); canvas.print("admin123 >");
-
-    // 5. Card: Reset Sistem (y = 96..112, h = 16) - Row 3
-    canvas.fillRoundRect(2, 96, 156, 16, 3, COLOR_CARD_BG);
-    if (_subItemIndex == 3) canvas.drawRoundRect(2, 96, 156, 16, 3, _resetConfirmActive ? COLOR_ALERT_RED : COLOR_CYAN);
-    else canvas.drawRoundRect(2, 96, 156, 16, 3, COLOR_CARD_BORDER);
-
-    canvas.setTextColor(_resetConfirmActive ? COLOR_ALERT_RED : COLOR_WHITE);
-    canvas.setCursor(6, 100); canvas.print("Reset Sistem");
-    canvas.setTextColor(COLOR_ALERT_RED);
-    canvas.setCursor(85, 100);
-    canvas.print(_resetConfirmActive ? "KLIK LAGI >" : "Tahan 2 dtk >");
+    if (_pinActive) {
+        renderFooterBar("O:Angka", "SW:OK", "K0:Batal");
+        // Dialog kode Factory Reset
+        canvas.fillRoundRect(12, 26, 136, 72, 6, RGB(40, 8, 20));
+        canvas.drawRoundRect(12, 26, 136, 72, 6, COLOR_ALERT_RED);
+        canvas.drawRoundRect(13, 27, 134, 70, 5, blend565(COLOR_ALERT_RED, COLOR_BG, 90));
+        canvas.setTextColor(COLOR_WHITE);
+        canvas.setCursor(80 - 12 * 3, 32);
+        canvas.print("FACTORY RESET");
+        canvas.setTextColor(RGB(255, 170, 170));
+        canvas.setCursor(80 - 17 * 3, 43);
+        canvas.print("Masukkan kode PIN");
+        for (int i = 0; i < 4; i++) {
+            int16_t bx = 33 + i * 25;
+            bool cur = (i == _pinPos);
+            canvas.fillRoundRect(bx, 55, 20, 24, 4, cur ? RGB(80, 20, 40) : COLOR_CARD_BG);
+            canvas.drawRoundRect(bx, 55, 20, 24, 4, cur ? COLOR_METER_GRN : COLOR_DARK_GRAY);
+            canvas.setTextSize(2);
+            canvas.setTextColor(cur ? COLOR_WHITE : COLOR_GRAY);
+            canvas.setCursor(bx + 5, 60);
+            if (i < _pinPos) canvas.print("*");
+            else if (cur) canvas.print(_pinDigits[i]);
+            else canvas.print("-");
+            canvas.setTextSize(1);
+        }
+        canvas.setTextColor(COLOR_GRAY);
+        canvas.setCursor(80 - 19 * 3, 85);
+        canvas.print("Putar angka, SW=OK");
+        return;
+    }
 
     renderFooterBar(_inEditMode ? "O:Ubah" : "O:Pilih", _inEditMode ? "SW:Simpan" : "SW:Edit", _inEditMode ? "K0:Batal" : "K0:Menu");
 }
@@ -1494,44 +1503,53 @@ void TftDisplay::drawBootScreen(uint8_t progress, const char* statusMsg) {
 
     canvas.fillScreen(COLOR_BG);
 
+    // Palet boot oranye, senada dengan box DLMS
+    const uint16_t ACC       = RGB(255, 140, 0);   // oranye utama
+    const uint16_t ACC_LIGHT = RGB(255, 196, 70);  // oranye muda (garis progress, tweeter)
+    const uint16_t ACC_SHADE = RGB(110, 45, 0);    // bayangan 3D judul
+    const uint16_t ACC_DEEP  = RGB(70, 28, 0);     // bayangan pita
+    const uint16_t ACC_BAR   = RGB(32, 14, 0);     // latar progress bar
+    const uint16_t ACC_LINE  = RGB(60, 32, 10);    // garis perspektif
+    const uint16_t ACC_CORE  = RGB(45, 18, 0);     // pusat woofer
+
     // 1. Outer Border Futuristik dengan Chamfer Kanan-Atas & Aksen Garis
     // Garis bingkai luar (Cyan 2px)
-    canvas.drawFastHLine(3, 3, 140, COLOR_CYAN);
-    canvas.drawFastHLine(4, 4, 138, COLOR_CYAN);
+    canvas.drawFastHLine(3, 3, 140, ACC);
+    canvas.drawFastHLine(4, 4, 138, ACC);
     
     // Diagonal Chamfer di sudut kanan atas
-    canvas.drawLine(143, 3, 156, 16, COLOR_CYAN);
-    canvas.drawLine(142, 4, 155, 17, COLOR_CYAN);
+    canvas.drawLine(143, 3, 156, 16, ACC);
+    canvas.drawLine(142, 4, 155, 17, ACC);
     
     // Segitiga Chamfer Solid di sudut kanan atas (seperti badge sci-fi di gambar)
-    canvas.fillTriangle(145, 3, 156, 3, 156, 14, COLOR_CYAN);
+    canvas.fillTriangle(145, 3, 156, 3, 156, 14, ACC);
 
     // Garis kanan, bawah, kiri
-    canvas.drawFastVLine(156, 15, 110, COLOR_CYAN);
-    canvas.drawFastVLine(155, 16, 108, COLOR_CYAN);
-    canvas.drawFastHLine(3, 124, 154, COLOR_CYAN);
-    canvas.drawFastHLine(4, 123, 152, COLOR_CYAN);
-    canvas.drawFastVLine(3, 3, 122, COLOR_CYAN);
-    canvas.drawFastVLine(4, 4, 120, COLOR_CYAN);
+    canvas.drawFastVLine(156, 15, 110, ACC);
+    canvas.drawFastVLine(155, 16, 108, ACC);
+    canvas.drawFastHLine(3, 124, 154, ACC);
+    canvas.drawFastHLine(4, 123, 152, ACC);
+    canvas.drawFastVLine(3, 3, 122, ACC);
+    canvas.drawFastVLine(4, 4, 120, ACC);
 
     // 3 Garis miring /// di sudut kiri bawah
     for (int i = 0; i < 3; i++) {
         int xOffset = i * 4;
-        canvas.drawLine(10 + xOffset, 120, 18 + xOffset, 112, COLOR_CYAN);
-        canvas.drawLine(11 + xOffset, 120, 19 + xOffset, 112, COLOR_CYAN);
+        canvas.drawLine(10 + xOffset, 120, 18 + xOffset, 112, ACC);
+        canvas.drawLine(11 + xOffset, 120, 19 + xOffset, 112, ACC);
     }
 
     // 2. Header Bar: 3 Garis Miring + LOADING + Persentase
     // 3 strip miring di sebelah kiri tulisan LOADING
     for (int i = 0; i < 3; i++) {
         int sx = 18 + i * 5;
-        canvas.drawLine(sx, 16, sx + 3, 10, COLOR_CYAN);
-        canvas.drawLine(sx + 1, 16, sx + 4, 10, COLOR_CYAN);
+        canvas.drawLine(sx, 16, sx + 3, 10, ACC);
+        canvas.drawLine(sx + 1, 16, sx + 4, 10, ACC);
     }
 
     // Tulisan LOADING (Cyan tebal)
     canvas.setTextSize(1);
-    canvas.setTextColor(COLOR_CYAN);
+    canvas.setTextColor(ACC);
     canvas.setCursor(36, 10);
     canvas.print("LOADING");
 
@@ -1553,19 +1571,19 @@ void TftDisplay::drawBootScreen(uint8_t progress, const char* statusMsg) {
     int16_t barX2 = 141;
 
     // Bingkai miring (Parallelogram)
-    canvas.drawLine(barX1, barY + barH, barX1 + 3, barY, COLOR_CYAN);
-    canvas.drawLine(barX1 + 3, barY, barX2, barY, COLOR_CYAN);
-    canvas.drawLine(barX2, barY, barX2 - 3, barY + barH, COLOR_CYAN);
-    canvas.drawLine(barX2 - 3, barY + barH, barX1, barY + barH, COLOR_CYAN);
+    canvas.drawLine(barX1, barY + barH, barX1 + 3, barY, ACC);
+    canvas.drawLine(barX1 + 3, barY, barX2, barY, ACC);
+    canvas.drawLine(barX2, barY, barX2 - 3, barY + barH, ACC);
+    canvas.drawLine(barX2 - 3, barY + barH, barX1, barY + barH, ACC);
 
     // Latar belakang bar gelap
     for (int py = 1; py < barH; py++) {
         int sx = barX1 + 1 + (3 * (barH - py)) / barH;
         int ex = barX2 - 1 - (3 * py) / barH;
-        if (ex > sx) canvas.drawFastHLine(sx, barY + py, ex - sx, 0x0010);
+        if (ex > sx) canvas.drawFastHLine(sx, barY + py, ex - sx, ACC_BAR);
     }
 
-    // Isi Bar berpola garis diagonal (Hazard Striped Cyan & Light Blue)
+    // Isi bar bergaris diagonal oranye
     int16_t totalInnerW = barX2 - barX1 - 5;
     int16_t fillW = (int16_t)((progress * totalInnerW) / 100);
     if (fillW > totalInnerW) fillW = totalInnerW;
@@ -1574,7 +1592,7 @@ void TftDisplay::drawBootScreen(uint8_t progress, const char* statusMsg) {
         for (int py = 1; py < barH; py++) {
             int sx = barX1 + 2 + px + (3 * (barH - py)) / barH;
             if (sx < barX2 - 2) {
-                uint16_t col = (((px + py) / 4) % 2 == 0) ? COLOR_CYAN : 0x57FF;
+                uint16_t col = (((px + py) / 4) % 2 == 0) ? ACC : ACC_LIGHT;
                 canvas.drawPixel(sx, barY + py, col);
             }
         }
@@ -1582,74 +1600,74 @@ void TftDisplay::drawBootScreen(uint8_t progress, const char* statusMsg) {
 
     // 4. Center Graphic: Speaker Cabinet dengan Tweeter, Woofer & Gelombang Suara
     // Garis perspektif lantai / horizon maya di background
-    canvas.drawFastHLine(10, 52, 140, 0x0925);
-    canvas.drawLine(10, 52, 22, 75, 0x0925);
-    canvas.drawLine(150, 52, 138, 75, 0x0925);
+    canvas.drawFastHLine(10, 52, 140, ACC_LINE);
+    canvas.drawLine(10, 52, 22, 75, ACC_LINE);
+    canvas.drawLine(150, 52, 138, 75, ACC_LINE);
 
     // Titik partikel cyber di sekitar speaker
-    canvas.fillCircle(18, 48, 2, COLOR_CYAN);
-    canvas.fillCircle(14, 62, 1, COLOR_CYAN);
-    canvas.fillCircle(27, 54, 1, COLOR_CYAN);
-    canvas.fillCircle(142, 47, 2, COLOR_CYAN);
-    canvas.fillCircle(150, 57, 1, COLOR_CYAN);
-    canvas.fillCircle(137, 70, 2, COLOR_CYAN);
-    canvas.fillCircle(128, 85, 1, COLOR_CYAN);
-    canvas.fillCircle(28, 88, 1, COLOR_CYAN);
+    canvas.fillCircle(18, 48, 2, ACC);
+    canvas.fillCircle(14, 62, 1, ACC);
+    canvas.fillCircle(27, 54, 1, ACC);
+    canvas.fillCircle(142, 47, 2, ACC);
+    canvas.fillCircle(150, 57, 1, ACC);
+    canvas.fillCircle(137, 70, 2, ACC);
+    canvas.fillCircle(128, 85, 1, ACC);
+    canvas.fillCircle(28, 88, 1, ACC);
 
     // Kotak Speaker (Rounded Box)
     int16_t spkX = 66, spkY = 34, spkW = 28, spkH = 37;
     canvas.fillRoundRect(spkX, spkY, spkW, spkH, 4, 0x0821);
-    canvas.drawRoundRect(spkX, spkY, spkW, spkH, 4, COLOR_CYAN);
-    canvas.drawRoundRect(spkX + 1, spkY + 1, spkW - 2, spkH - 2, 3, COLOR_CYAN);
+    canvas.drawRoundRect(spkX, spkY, spkW, spkH, 4, ACC);
+    canvas.drawRoundRect(spkX + 1, spkY + 1, spkW - 2, spkH - 2, 3, ACC);
 
     // Tweeter Atas
-    canvas.drawCircle(80, 43, 4, COLOR_CYAN);
-    canvas.fillCircle(80, 43, 2, 0x03FF);
+    canvas.drawCircle(80, 43, 4, ACC);
+    canvas.fillCircle(80, 43, 2, ACC_LIGHT);
     canvas.drawPixel(80, 43, COLOR_WHITE);
 
     // Woofer Bawah (Lingkaran konsentris)
-    canvas.drawCircle(80, 58, 9, COLOR_CYAN);
-    canvas.drawCircle(80, 58, 6, 0x03FF);
-    canvas.fillCircle(80, 58, 3, 0x0110);
-    canvas.drawCircle(80, 58, 3, COLOR_CYAN);
+    canvas.drawCircle(80, 58, 9, ACC);
+    canvas.drawCircle(80, 58, 6, ACC_LIGHT);
+    canvas.fillCircle(80, 58, 3, ACC_CORE);
+    canvas.drawCircle(80, 58, 3, ACC);
     canvas.drawPixel(78, 56, COLOR_WHITE); // Highlight kilauan
 
     // Gelombang Suara Melengkung (Arcs di kiri & kanan)
     // Kiri Inner Arc
-    canvas.drawLine(59, 48, 57, 54, COLOR_CYAN);
-    canvas.drawLine(57, 54, 59, 60, COLOR_CYAN);
-    canvas.drawLine(60, 48, 58, 54, COLOR_CYAN);
-    canvas.drawLine(58, 54, 60, 60, COLOR_CYAN);
+    canvas.drawLine(59, 48, 57, 54, ACC);
+    canvas.drawLine(57, 54, 59, 60, ACC);
+    canvas.drawLine(60, 48, 58, 54, ACC);
+    canvas.drawLine(58, 54, 60, 60, ACC);
 
     // Kiri Outer Arc
-    canvas.drawLine(54, 45, 51, 54, COLOR_CYAN);
-    canvas.drawLine(51, 54, 54, 63, COLOR_CYAN);
-    canvas.drawLine(55, 45, 52, 54, COLOR_CYAN);
-    canvas.drawLine(52, 54, 55, 63, COLOR_CYAN);
+    canvas.drawLine(54, 45, 51, 54, ACC);
+    canvas.drawLine(51, 54, 54, 63, ACC);
+    canvas.drawLine(55, 45, 52, 54, ACC);
+    canvas.drawLine(52, 54, 55, 63, ACC);
 
     // Kanan Inner Arc
-    canvas.drawLine(101, 48, 103, 54, COLOR_CYAN);
-    canvas.drawLine(103, 54, 101, 60, COLOR_CYAN);
-    canvas.drawLine(100, 48, 102, 54, COLOR_CYAN);
-    canvas.drawLine(102, 54, 100, 60, COLOR_CYAN);
+    canvas.drawLine(101, 48, 103, 54, ACC);
+    canvas.drawLine(103, 54, 101, 60, ACC);
+    canvas.drawLine(100, 48, 102, 54, ACC);
+    canvas.drawLine(102, 54, 100, 60, ACC);
 
     // Kanan Outer Arc
-    canvas.drawLine(106, 45, 109, 54, COLOR_CYAN);
-    canvas.drawLine(109, 54, 106, 63, COLOR_CYAN);
-    canvas.drawLine(105, 45, 108, 54, COLOR_CYAN);
-    canvas.drawLine(108, 54, 105, 63, COLOR_CYAN);
+    canvas.drawLine(106, 45, 109, 54, ACC);
+    canvas.drawLine(109, 54, 106, 63, ACC);
+    canvas.drawLine(105, 45, 108, 54, ACC);
+    canvas.drawLine(108, 54, 105, 63, ACC);
 
     // 5. Typography Utama: SHAWIR DLMS (Besar, Bold, 3D Drop-Shadow)
     const char* titleText = "SHAWIR DLMS";
     canvas.setTextSize(2);
     // 3D Drop Shadow Biru Tua
-    canvas.setTextColor(0x018F);
+    canvas.setTextColor(ACC_SHADE);
     canvas.setCursor(16, 79);
     canvas.print(titleText);
     canvas.setCursor(15, 78);
     canvas.print(titleText);
-    // Teks Utama Electric Cyan
-    canvas.setTextColor(COLOR_CYAN);
+    // Teks utama oranye
+    canvas.setTextColor(ACC);
     canvas.setCursor(14, 77);
     canvas.print(titleText);
 
@@ -1660,13 +1678,13 @@ void TftDisplay::drawBootScreen(uint8_t progress, const char* statusMsg) {
 
     // Drop shadow ribbon gelap di bawahnya
     for (int ly = 0; ly < 2; ly++) {
-        canvas.drawFastHLine(26, rY + rH + ly, rW, 0x014B);
+        canvas.drawFastHLine(26, rY + rH + ly, rW, ACC_DEEP);
     }
 
     // Parallelogram Cyan Solid
     for (int ly = 0; ly <= rH; ly++) {
         int sx = 28 - (ly * 4) / rH;
-        canvas.drawFastHLine(sx, rY + ly, rW, COLOR_CYAN);
+        canvas.drawFastHLine(sx, rY + ly, rW, ACC);
     }
 
     // Teks SOFGAM SS di dalam banner (Warna Gelap, Bold)
@@ -1682,11 +1700,13 @@ void TftDisplay::drawBootScreen(uint8_t progress, const char* statusMsg) {
 
     // 7. Status Console Teks di Baris Bawah
     if (statusMsg && strlen(statusMsg) > 0) {
-        char statBuf[24];
+        // Maks 20 karakter agar tetap di dalam bingkai (x 30..150)
+        char statBuf[21];
         snprintf(statBuf, sizeof(statBuf), "> %s", statusMsg);
         canvas.setTextSize(1);
+        canvas.setTextWrap(false);
         canvas.setTextColor(COLOR_WHITE);
-        canvas.setCursor(34, 114);
+        canvas.setCursor(30, 114);
         canvas.print(statBuf);
     }
 
@@ -1712,6 +1732,8 @@ void TftDisplay::update() {
         case SCREEN_POLARITY:    renderPolarityScreen(); break;
         case SCREEN_PRESET:      renderPresetScreen(); break;
         case SCREEN_SETUP:       renderSetupScreen(); break;
+        case SCREEN_PINK_NOISE:  renderPinkNoiseScreen(); break;
+        case SCREEN_ABOUT:       renderAboutScreen(); break;
         default:                 renderHomeScreen(); break;
     }
 
@@ -1722,9 +1744,44 @@ void TftDisplay::update() {
 // ============================================================================
 // LOGIKA NAVIGASI ROTARY ENCODER & K0
 // ============================================================================
+// Akselerasi encoder untuk EDIT NILAI: putar pelan = langkah halus, putar cepat = langkah besar.
+// (Navigasi menu tetap 1 klik = 1 item agar pilihan tidak meloncat.)
+static int16_t accelDelta(int16_t d, bool enabled) {
+    if (!enabled) return d;
+    int16_t a = (d < 0) ? -d : d;   // jumlah klik dalam 1 frame UI (~67 ms)
+    if (a >= 4) return d * 8;
+    if (a >= 2) return d * 3;
+    return d;
+}
+
+// Frekuensi naik/turun secara logaritmik: 1 klik = 1/24 oktaf (~3%), K0 ditahan = 1/96 oktaf.
+// 20 Hz..20 kHz cukup ~240 klik pelan, atau beberapa putaran cepat (sebelumnya ratusan klik linear).
+// Salinan nilai sebelum edit, untuk K0 = Batal di PEQ & Crossover
+static PeqBandConfig s_origPeq;
+static XoverFilterConfig s_origHpf, s_origLpf;
+
+static float stepFreq(float f, int16_t d, bool fine) {
+    f *= powf(2.0f, (float)d / (fine ? 96.0f : 24.0f));
+    if (f < 20.0f) f = 20.0f;
+    if (f > 20000.0f) f = 20000.0f;
+    return f;
+}
+
 void TftDisplay::handleNavigation(int16_t delta, ButtonEvent swEv, ButtonEvent k0Ev, bool k0Held, bool swHeld) {
     if (delta != 0 || swEv != BTN_NONE || k0Ev != BTN_NONE || k0Held || swHeld) {
         resetUserActivityTimer();
+    }
+
+    // --- KUNCI OTOMATIS: 10 menit tanpa aktivitas -> kembali ke Home & kunci layar ---
+    if (!_screenLocked && (millis() - _lastActivityTime) >= 600000UL) {
+        _pinActive = false;
+        _presetActionActive = false;
+        _renameActive = false;
+        _resetConfirmActive = false;
+        setScreen(SCREEN_HOME);
+        _screenLocked = true;
+        showToast("Terkunci otomatis", 2000);
+        return;
     }
 
     // --- LOGIKA KUNCI / BUKA LAYAR VIA TOMBOL FISIK K0 ---
@@ -1798,22 +1855,28 @@ void TftDisplay::handleNavigation(int16_t delta, ButtonEvent swEv, ButtonEvent k
     }
 
     const DspPreset& cfg = dspEngine.getConfig();
+    const int16_t vd = accelDelta(delta, cfg.setup.encoder_accel); // delta untuk edit nilai
 
     switch (_currentScreen) {
         case SCREEN_HOME: {
             if (_inEditMode) {
                 float step = k0Held ? 0.1f : 0.5f;
                 if (_homeSelectedCh < 2) {
-                    float new_gain = cfg.in[_homeSelectedCh].gain_db + delta * step;
+                    float new_gain = cfg.in[_homeSelectedCh].gain_db + vd * step;
                     dspEngine.setInputGain(_homeSelectedCh, new_gain);
                 } else {
                     int out_idx = _homeSelectedCh - 2;
-                    float new_gain = cfg.out[out_idx].gain_db + delta * step;
+                    float new_gain = cfg.out[out_idx].gain_db + vd * step;
                     dspEngine.setOutputGain(out_idx, new_gain);
                 }
-                storageManager.markConfigChanged();
+                if (delta != 0) storageManager.markConfigChanged();
 
-                if (swEv == BTN_CLICK || k0Ev == BTN_CLICK) {
+                if (swEv == BTN_CLICK) {
+                    _inEditMode = false;
+                } else if (k0Ev == BTN_CLICK) {
+                    // K0 = Batal: kembalikan nilai sebelum edit
+                    if (_homeSelectedCh < 2) dspEngine.setInputGain(_homeSelectedCh, _originalFloatVal);
+                    else dspEngine.setOutputGain(_homeSelectedCh - 2, _originalFloatVal);
                     _inEditMode = false;
                 }
             } else {
@@ -1850,20 +1913,22 @@ void TftDisplay::handleNavigation(int16_t delta, ButtonEvent swEv, ButtonEvent k
             if (delta != 0) {
                 _menuIndex += delta;
                 if (_menuIndex < 0) _menuIndex = 0;
-                if (_menuIndex > 8) _menuIndex = 8;
+                if (_menuIndex > 10) _menuIndex = 10;
             }
 
             if (swEv == BTN_CLICK) {
                 switch (_menuIndex) {
                     case 0: setScreen(SCREEN_MODE_SELECT); break;
                     case 1: setScreen(SCREEN_ROUTING); break;
-                    case 2: setScreen(SCREEN_CROSSOVER); break;
-                    case 3: setScreen(SCREEN_PEQ); break;
+                    case 2: setScreen(SCREEN_CROSSOVER); _xoverLevel = 0; break;
+                    case 3: setScreen(SCREEN_PEQ); _peqLevel = 0; break;
                     case 4: setScreen(SCREEN_LIMITER); break;
                     case 5: setScreen(SCREEN_DELAY); break;
                     case 6: setScreen(SCREEN_POLARITY); break;
                     case 7: setScreen(SCREEN_PRESET); break;
                     case 8: setScreen(SCREEN_SETUP); break;
+                    case 9: setScreen(SCREEN_PINK_NOISE); break;
+                    case 10: setScreen(SCREEN_ABOUT); break;
                 }
             } else if (k0Ev == BTN_CLICK) {
                 setScreen(SCREEN_HOME);
@@ -1879,10 +1944,7 @@ void TftDisplay::handleNavigation(int16_t delta, ButtonEvent swEv, ButtonEvent k
             }
 
             if (swEv == BTN_CLICK) {
-                static DspPreset newCfg;
-                newCfg = cfg;
-                newCfg.setup.out_mode = (uint8_t)_modeOptionSel;
-                dspEngine.setConfig(newCfg);
+                dspEngine.setOutMode((uint8_t)_modeOptionSel);
                 storageManager.markConfigChanged();
                 if (_modeOptionSel == 0) {
                     showToast("Mode 1: Stereo Pair Aktif!");
@@ -1925,120 +1987,99 @@ void TftDisplay::handleNavigation(int16_t delta, ButtonEvent swEv, ButtonEvent k
         }
 
         case SCREEN_CROSSOVER: {
-            bool isPairMode = (cfg.setup.out_mode == 0);
-            uint8_t ch = isPairMode ? (_xoverCh < 2 ? 0 : 2) : _xoverCh;
-            if (ch > 3) ch = 3;
-            const uint8_t slopeVals[6] = {6, 12, 18, 24, 36, 48};
+            // 3 langkah: 1) pilih output  2) pilih HPF/LPF (Tahan SW = ON/OFF)  3) edit Status/Frek/Tipe/Slope
+            bool pair = (cfg.setup.out_mode == 0);
+            int rows = outRowCount(pair);
+            if (_xoverCh < 0 || _xoverCh >= rows) _xoverCh = 0;
+            int ch = outRowChannel(pair, _xoverCh);
+            XoverFilterConfig f = (_xoverFilter == 0) ? cfg.out[ch].hpf : cfg.out[ch].lpf;
+            auto applyFilter = [&](const XoverFilterConfig& x) {
+                if (_xoverFilter == 0) dspEngine.setOutputHpf(ch, x.enabled, x.freq, x.type, x.slope);
+                else dspEngine.setOutputLpf(ch, x.enabled, x.freq, x.type, x.slope);
+                storageManager.markConfigChanged();
+            };
+            auto toggleFilter = [&]() {
+                f.enabled = !f.enabled;
+                applyFilter(f);
+                showToast(f.enabled ? "Filter ON" : "Filter OFF", 900);
+            };
 
-            if (_inEditMode) {
+            if (_xoverLevel == 0) {
                 if (delta != 0) {
-                    if (_xoverEditField == 0) {
-                        // Channel tab
-                        if (isPairMode) {
-                            _xoverCh = (_xoverCh < 2) ? 2 : 0;
-                        } else {
-                            _xoverCh += delta;
-                            if (_xoverCh < 0) _xoverCh = 0;
-                            if (_xoverCh > 3) _xoverCh = 3;
-                        }
-                    } else if (_xoverEditField == 1) {
-                        // HPF On/Off
-                        bool newEn = (delta > 0);
-                        dspEngine.setOutputHpf(ch, newEn, cfg.out[ch].hpf.freq, cfg.out[ch].hpf.type, cfg.out[ch].hpf.slope);
-                        storageManager.markConfigChanged();
-                    } else if (_xoverEditField == 2) {
-                        // HPF Freq
-                        float step = (cfg.out[ch].hpf.freq >= 1000.0f) ? (k0Held ? 10.0f : 100.0f) : (k0Held ? 1.0f : 10.0f);
-                        float f = cfg.out[ch].hpf.freq + delta * step;
-                        if (f < 20.0f) f = 20.0f; if (f > 20000.0f) f = 20000.0f;
-                        dspEngine.setOutputHpf(ch, cfg.out[ch].hpf.enabled, f, cfg.out[ch].hpf.type, cfg.out[ch].hpf.slope);
-                        storageManager.markConfigChanged();
-                    } else if (_xoverEditField == 3) {
-                        // HPF Type (0: Butt, 1: Link-R, 2: Bessel)
-                        int t = (int)cfg.out[ch].hpf.type + delta;
-                        if (t < 0) t = 0; if (t > 2) t = 2;
-                        dspEngine.setOutputHpf(ch, cfg.out[ch].hpf.enabled, cfg.out[ch].hpf.freq, (uint8_t)t, cfg.out[ch].hpf.slope);
-                        storageManager.markConfigChanged();
-                    } else if (_xoverEditField == 4) {
-                        // HPF Slope (6, 12, 18, 24, 36, 48)
-                        int sIdx = 0;
-                        for (int si = 0; si < 6; si++) {
-                            if (slopeVals[si] == cfg.out[ch].hpf.slope) { sIdx = si; break; }
-                        }
-                        sIdx += delta;
-                        if (sIdx < 0) sIdx = 0;
-                        if (sIdx > 5) sIdx = 5;
-                        dspEngine.setOutputHpf(ch, cfg.out[ch].hpf.enabled, cfg.out[ch].hpf.freq, cfg.out[ch].hpf.type, slopeVals[sIdx]);
-                        storageManager.markConfigChanged();
-                    } else if (_xoverEditField == 5) {
-                        // LPF On/Off
-                        bool newEn = (delta > 0);
-                        dspEngine.setOutputLpf(ch, newEn, cfg.out[ch].lpf.freq, cfg.out[ch].lpf.type, cfg.out[ch].lpf.slope);
-                        storageManager.markConfigChanged();
-                    } else if (_xoverEditField == 6) {
-                        // LPF Freq
-                        float step = (cfg.out[ch].lpf.freq >= 1000.0f) ? (k0Held ? 10.0f : 100.0f) : (k0Held ? 1.0f : 10.0f);
-                        float f = cfg.out[ch].lpf.freq + delta * step;
-                        if (f < 20.0f) f = 20.0f; if (f > 20000.0f) f = 20000.0f;
-                        dspEngine.setOutputLpf(ch, cfg.out[ch].lpf.enabled, f, cfg.out[ch].lpf.type, cfg.out[ch].lpf.slope);
-                        storageManager.markConfigChanged();
-                    } else if (_xoverEditField == 7) {
-                        // LPF Type (0: Butt, 1: Link-R, 2: Bessel)
-                        int t = (int)cfg.out[ch].lpf.type + delta;
-                        if (t < 0) t = 0; if (t > 2) t = 2;
-                        dspEngine.setOutputLpf(ch, cfg.out[ch].lpf.enabled, cfg.out[ch].lpf.freq, (uint8_t)t, cfg.out[ch].lpf.slope);
-                        storageManager.markConfigChanged();
-                    } else if (_xoverEditField == 8) {
-                        // LPF Slope (6, 12, 18, 24, 36, 48)
-                        int sIdx = 0;
-                        for (int si = 0; si < 6; si++) {
-                            if (slopeVals[si] == cfg.out[ch].lpf.slope) { sIdx = si; break; }
-                        }
-                        sIdx += delta;
-                        if (sIdx < 0) sIdx = 0;
-                        if (sIdx > 5) sIdx = 5;
-                        dspEngine.setOutputLpf(ch, cfg.out[ch].lpf.enabled, cfg.out[ch].lpf.freq, cfg.out[ch].lpf.type, slopeVals[sIdx]);
-                        storageManager.markConfigChanged();
-                    }
+                    _xoverCh += delta;
+                    if (_xoverCh < 0) _xoverCh = 0;
+                    if (_xoverCh >= rows) _xoverCh = rows - 1;
                 }
-
+                if (swEv == BTN_CLICK) _xoverLevel = 1;
+                else if (k0Ev == BTN_CLICK) setScreen(SCREEN_MAIN_MENU);
+            } else if (_xoverLevel == 1) {
+                if (delta != 0) _xoverFilter = (delta > 0) ? 1 : 0;
                 if (swEv == BTN_CLICK) {
+                    _xoverLevel = 2;
+                    _xoverEditField = f.enabled ? 1 : 0; // langsung ke Frekuensi bila filter sudah ON
                     _inEditMode = false;
-                    storageManager.markConfigChanged();
+                } else if (swEv == BTN_LONG_PRESS_1S) {
+                    toggleFilter();
                 } else if (k0Ev == BTN_CLICK) {
-                    _inEditMode = false;
-                    storageManager.markConfigChanged();
+                    _xoverLevel = 0;
                 }
             } else {
-                if (delta != 0) {
-                    _xoverEditField += delta;
-                    if (_xoverEditField < 0) _xoverEditField = 0;
-                    if (_xoverEditField > 8) _xoverEditField = 8;
-                }
-
-                if (swEv == BTN_CLICK) {
-                    if (_xoverEditField == 1) {
-                        // Langsung toggle On/Off HPF
-                        bool newEn = !cfg.out[ch].hpf.enabled;
-                        dspEngine.setOutputHpf(ch, newEn, cfg.out[ch].hpf.freq, cfg.out[ch].hpf.type, cfg.out[ch].hpf.slope);
-                        storageManager.markConfigChanged();
-                    } else if (_xoverEditField == 5) {
-                        // Langsung toggle On/Off LPF
-                        bool newEn = !cfg.out[ch].lpf.enabled;
-                        dspEngine.setOutputLpf(ch, newEn, cfg.out[ch].lpf.freq, cfg.out[ch].lpf.type, cfg.out[ch].lpf.slope);
-                        storageManager.markConfigChanged();
-                    } else {
-                        _inEditMode = true;
+                if (_inEditMode) {
+                    if (delta != 0) {
+                        if (_xoverEditField == 1) {
+                            f.freq = stepFreq(f.freq, vd, k0Held);
+                        } else if (_xoverEditField == 2) {
+                            int t = (int)f.type + delta;
+                            if (t < 0) t = 0;
+                            if (t > 2) t = 2;
+                            f.type = (uint8_t)t;
+                            f.slope = fixSlope(f.type, f.slope);
+                        } else if (_xoverEditField == 3) {
+                            const uint8_t* l;
+                            int n = validSlopes(f.type, &l);
+                            int idx = 0;
+                            for (int i = 0; i < n; i++) if (l[i] == f.slope) idx = i;
+                            idx += delta;
+                            if (idx < 0) idx = 0;
+                            if (idx >= n) idx = n - 1;
+                            f.slope = l[idx];
+                        }
+                        f.enabled = true; // mengubah nilai otomatis menyalakan filter
+                        applyFilter(f);
                     }
-                } else if (k0Ev == BTN_CLICK) {
-                    storageManager.markConfigChanged();
-                    setScreen(SCREEN_MAIN_MENU);
+                    if (swEv == BTN_CLICK) {
+                        _inEditMode = false;
+                    } else if (k0Ev == BTN_CLICK) {
+                        applyFilter(_xoverFilter == 0 ? s_origHpf : s_origLpf); // batal
+                        _inEditMode = false;
+                    }
+                } else {
+                    if (delta != 0) {
+                        _xoverEditField += delta;
+                        if (_xoverEditField < 0) _xoverEditField = 0;
+                        if (_xoverEditField > 3) _xoverEditField = 3;
+                    }
+                    if (swEv == BTN_CLICK) {
+                        if (_xoverEditField == 0) {
+                            toggleFilter();
+                        } else {
+                            s_origHpf = cfg.out[ch].hpf;
+                            s_origLpf = cfg.out[ch].lpf;
+                            _inEditMode = true;
+                        }
+                    } else if (k0Ev == BTN_CLICK) {
+                        _xoverLevel = 1;
+                    }
                 }
             }
             break;
         }
 
         case SCREEN_PEQ: {
+            // 3 langkah sederhana:
+            //  1) Pilih kanal  : Putar = kanal, SW = buka, K0 = menu
+            //  2) Pilih band   : Putar = band (titik di kurva), SW = edit, Tahan SW = bypass cepat, K0 = kanal
+            //  3) Edit band    : Putar = pilih baris, SW = ubah (putar), SW = OK, K0 = batal / kembali
             bool isPairMode = (cfg.setup.out_mode == 0);
             int maxTargets = isPairMode ? 4 : 6;
             if (_peqTarget < 0) _peqTarget = 0;
@@ -2047,144 +2088,205 @@ void TftDisplay::handleNavigation(int16_t delta, ButtonEvent swEv, ButtonEvent k
             bool isInput = (_peqTarget < 2);
             uint8_t in_ch = _peqTarget;
             uint8_t out_ch = isPairMode ? ((_peqTarget - 2) * 2) : (_peqTarget - 2);
-
             int numBands = isInput ? 4 : 8;
             if (_peqBand < 0) _peqBand = 0;
             if (_peqBand >= numBands) _peqBand = numBands - 1;
             uint8_t b = _peqBand;
 
             PeqBandConfig p = isInput ? cfg.in[in_ch].peq[b] : cfg.out[out_ch].peq[b];
+            auto applyBand = [&](const PeqBandConfig& q) {
+                if (isInput) dspEngine.setInputPeq(in_ch, b, q.enabled, q.type, q.freq, q.gain_db, q.q, q.bypass);
+                else dspEngine.setOutputPeq(out_ch, b, q.enabled, q.type, q.freq, q.gain_db, q.q, q.bypass);
+                storageManager.markConfigChanged();
+            };
+            auto toggleBand = [&]() {
+                if (!p.enabled || p.bypass) { p.enabled = true; p.bypass = false; }
+                else p.bypass = true;
+                applyBand(p);
+                showToast(p.bypass ? "Band BYPASS" : (peqBandEffective(p) ? "Band AKTIF" : "Band ON (0 dB)"), 900);
+            };
 
-            if (_inEditMode) {
+            if (_peqLevel == 0) {
                 if (delta != 0) {
-                    if (_peqEditField == 0) {
-                        // Ubah Channel Target
-                        _peqTarget += delta;
-                        if (_peqTarget < 0) _peqTarget = 0;
-                        if (_peqTarget >= maxTargets) _peqTarget = maxTargets - 1;
-                        int maxB = (_peqTarget < 2) ? 4 : 8;
-                        if (_peqBand >= maxB) _peqBand = maxB - 1;
-                    } else if (_peqEditField == 1) {
-                        // Ubah Band
-                        _peqBand += delta;
-                        if (_peqBand < 0) _peqBand = 0;
-                        if (_peqBand >= numBands) _peqBand = numBands - 1;
-                    } else if (_peqEditField == 2) {
-                        // Freq
-                        float step = (p.freq >= 1000.0f) ? (k0Held ? 10.0f : 100.0f) : (k0Held ? 1.0f : 10.0f);
-                        p.freq += delta * step;
-                        if (p.freq < 20.0f) p.freq = 20.0f; if (p.freq > 20000.0f) p.freq = 20000.0f;
-                        p.enabled = true;
-                        if (isInput) dspEngine.setInputPeq(in_ch, b, p.enabled, p.type, p.freq, p.gain_db, p.q, p.bypass);
-                        else dspEngine.setOutputPeq(out_ch, b, p.enabled, p.type, p.freq, p.gain_db, p.q, p.bypass);
-                        storageManager.markConfigChanged();
-                    } else if (_peqEditField == 3) {
-                        // Gain
-                        p.gain_db += delta * (k0Held ? 0.1f : 0.5f);
-                        if (p.gain_db < -15.0f) p.gain_db = -15.0f; if (p.gain_db > 15.0f) p.gain_db = 15.0f;
-                        p.enabled = true;
-                        if (isInput) dspEngine.setInputPeq(in_ch, b, p.enabled, p.type, p.freq, p.gain_db, p.q, p.bypass);
-                        else dspEngine.setOutputPeq(out_ch, b, p.enabled, p.type, p.freq, p.gain_db, p.q, p.bypass);
-                        storageManager.markConfigChanged();
-                    } else if (_peqEditField == 4) {
-                        // Q
-                        p.q += delta * (k0Held ? 0.05f : 0.1f);
-                        if (p.q < 0.1f) p.q = 0.1f; if (p.q > 20.0f) p.q = 20.0f;
-                        p.enabled = true;
-                        if (isInput) dspEngine.setInputPeq(in_ch, b, p.enabled, p.type, p.freq, p.gain_db, p.q, p.bypass);
-                        else dspEngine.setOutputPeq(out_ch, b, p.enabled, p.type, p.freq, p.gain_db, p.q, p.bypass);
-                        storageManager.markConfigChanged();
-                    } else if (_peqEditField == 5) {
-                        // Type
-                        int t_new = (int)p.type + delta;
-                        if (t_new < 0) t_new = 0; if (t_new > 3) t_new = 3;
-                        p.type = (uint8_t)t_new;
-                        p.enabled = true;
-                        if (isInput) dspEngine.setInputPeq(in_ch, b, p.enabled, p.type, p.freq, p.gain_db, p.q, p.bypass);
-                        else dspEngine.setOutputPeq(out_ch, b, p.enabled, p.type, p.freq, p.gain_db, p.q, p.bypass);
-                        storageManager.markConfigChanged();
-                    } else if (_peqEditField == 6) {
-                        // Bypass
-                        p.bypass = (delta > 0);
-                        if (isInput) dspEngine.setInputPeq(in_ch, b, p.enabled, p.type, p.freq, p.gain_db, p.q, p.bypass);
-                        else dspEngine.setOutputPeq(out_ch, b, p.enabled, p.type, p.freq, p.gain_db, p.q, p.bypass);
-                        storageManager.markConfigChanged();
-                    }
+                    _peqTarget += delta;
+                    if (_peqTarget < 0) _peqTarget = 0;
+                    if (_peqTarget >= maxTargets) _peqTarget = maxTargets - 1;
                 }
-
                 if (swEv == BTN_CLICK) {
-                    _inEditMode = false;
-                    storageManager.markConfigChanged();
+                    _peqLevel = 1;
+                    int maxB = (_peqTarget < 2) ? 4 : 8;
+                    if (_peqBand >= maxB) _peqBand = 0;
                 } else if (k0Ev == BTN_CLICK) {
+                    setScreen(SCREEN_MAIN_MENU);
+                }
+            } else if (_peqLevel == 1) {
+                if (delta != 0) {
+                    _peqBand += delta;
+                    if (_peqBand < 0) _peqBand = 0;
+                    if (_peqBand >= numBands) _peqBand = numBands - 1;
+                }
+                if (swEv == BTN_CLICK) {
+                    _peqLevel = 2;
+                    _peqEditField = 0;
                     _inEditMode = false;
-                    storageManager.markConfigChanged();
+                } else if (swEv == BTN_LONG_PRESS_1S) {
+                    toggleBand();
+                } else if (k0Ev == BTN_CLICK) {
+                    _peqLevel = 0;
                 }
             } else {
-                if (delta != 0) {
-                    _peqEditField += delta;
-                    if (_peqEditField < 0) _peqEditField = 0;
-                    if (_peqEditField > 6) _peqEditField = 6;
-                }
-
-                if (swEv == BTN_CLICK) {
-                    if (_peqEditField == 6) {
-                        // Langsung toggle Bypass
-                        bool newBypass = !p.bypass;
-                        if (isInput) dspEngine.setInputPeq(in_ch, b, p.enabled, p.type, p.freq, p.gain_db, p.q, newBypass);
-                        else dspEngine.setOutputPeq(out_ch, b, p.enabled, p.type, p.freq, p.gain_db, p.q, newBypass);
-                        storageManager.markConfigChanged();
-                    } else {
-                        _inEditMode = true;
+                if (_inEditMode) {
+                    if (delta != 0) {
+                        switch (_peqEditField) {
+                            case 0: p.freq = stepFreq(p.freq, vd, k0Held); break;
+                            case 1:
+                                p.gain_db += vd * (k0Held ? 0.1f : 0.5f);
+                                if (p.gain_db < -15.0f) p.gain_db = -15.0f;
+                                if (p.gain_db > 15.0f) p.gain_db = 15.0f;
+                                break;
+                            case 2:
+                                p.q += vd * (k0Held ? 0.02f : 0.1f);
+                                if (p.q < 0.1f) p.q = 0.1f;
+                                if (p.q > 20.0f) p.q = 20.0f;
+                                break;
+                            case 3: {
+                                // Pilihan tipe: Peak, Low Shelf, Notch (High Shelf dihapus)
+                                static const uint8_t order[3] = {PEQ_PEAKING, PEQ_LOW_SHELF, PEQ_NOTCH};
+                                int idx = (p.type == PEQ_NOTCH) ? 2 : (p.type == PEQ_PEAKING ? 0 : 1);
+                                idx += delta;
+                                if (idx < 0) idx = 0;
+                                if (idx > 2) idx = 2;
+                                p.type = order[idx];
+                                break;
+                            }
+                        }
+                        // Mengubah nilai otomatis mengaktifkan band
+                        p.enabled = true;
+                        p.bypass = false;
+                        applyBand(p);
                     }
-                } else if (k0Ev == BTN_CLICK) {
-                    storageManager.markConfigChanged();
-                    setScreen(SCREEN_MAIN_MENU);
+                    if (swEv == BTN_CLICK) {
+                        _inEditMode = false;
+                    } else if (k0Ev == BTN_CLICK) {
+                        applyBand(s_origPeq); // batal: kembalikan nilai sebelum diubah
+                        _inEditMode = false;
+                    }
+                } else {
+                    if (delta != 0) {
+                        _peqEditField += delta;
+                        if (_peqEditField < 0) _peqEditField = 0;
+                        if (_peqEditField > 4) _peqEditField = 4;
+                    }
+                    if (swEv == BTN_CLICK) {
+                        if (_peqEditField == 4) {
+                            toggleBand();
+                        } else if (_peqEditField == 1 && p.type == PEQ_NOTCH) {
+                            showToast("Notch tanpa gain", 1000);
+                        } else {
+                            s_origPeq = p;
+                            _inEditMode = true;
+                        }
+                    } else if (k0Ev == BTN_CLICK) {
+                        _peqLevel = 1;
+                    }
                 }
             }
             break;
         }
 
         case SCREEN_LIMITER: {
-            if (delta != 0) {
-                int ch = _subItemIndex;
-                float th = cfg.out[ch].limiter.threshold_db + delta * (k0Held ? 0.1f : 0.5f);
-                if (th < -40.0f) th = -40.0f; if (th > 0.0f) th = 0.0f;
-                dspEngine.setOutputLimiter(ch, true, th, cfg.out[ch].limiter.attack_ms, cfg.out[ch].limiter.release_ms);
-                storageManager.markConfigChanged();
-            }
-            if (swEv == BTN_CLICK) {
-                _subItemIndex = (_subItemIndex + 1) % 4;
-            } else if (k0Ev == BTN_CLICK) {
-                storageManager.markConfigChanged();
-                setScreen(SCREEN_MAIN_MENU);
+            // Pola sama dengan menu lain: Putar = pilih kanal, SW = edit, Putar = ubah, SW = selesai, K0 = batal
+            bool pair = (cfg.setup.out_mode == 0);
+            int maxRow = outRowCount(pair) - 1;   // Mode Pair: 2 baris (OUT 1-2, OUT 3-4)
+            if (_subItemIndex < 0 || _subItemIndex > maxRow) _subItemIndex = 0;
+            int ch = outRowChannel(pair, _subItemIndex);
+            const LimiterConfig& lim = cfg.out[ch].limiter;
+            if (_inEditMode) {
+                if (delta != 0) {
+                    float th = lim.threshold_db + vd * (k0Held ? 0.1f : 0.5f);
+                    if (th < -40.0f) th = -40.0f; if (th > 0.0f) th = 0.0f;
+                    dspEngine.setOutputLimiter(ch, lim.enabled, th, lim.attack_ms, lim.release_ms);
+                    storageManager.markConfigChanged();
+                }
+                if (swEv == BTN_CLICK) {
+                    _inEditMode = false;
+                } else if (k0Ev == BTN_CLICK) {
+                    dspEngine.setOutputLimiter(ch, lim.enabled, _originalFloatVal, lim.attack_ms, lim.release_ms);
+                    _inEditMode = false;
+                }
+            } else {
+                if (delta != 0) {
+                    _subItemIndex += delta;
+                    if (_subItemIndex < 0) _subItemIndex = 0;
+                    if (_subItemIndex > maxRow) _subItemIndex = maxRow;
+                }
+                if (swEv == BTN_CLICK) {
+                    _originalFloatVal = lim.threshold_db;
+                    _inEditMode = true;
+                } else if (swEv == BTN_LONG_PRESS_1S) {
+                    // Tahan SW = Limiter ON/OFF
+                    bool nowOn = !lim.enabled;
+                    dspEngine.setOutputLimiter(ch, nowOn, lim.threshold_db, lim.attack_ms, lim.release_ms);
+                    storageManager.markConfigChanged();
+                    showToast(nowOn ? "Limiter ON" : "Limiter OFF", 1000);
+                } else if (k0Ev == BTN_CLICK) {
+                    setScreen(SCREEN_MAIN_MENU);
+                }
             }
             break;
         }
 
         case SCREEN_DELAY: {
-            if (delta != 0) {
-                int ch = _subItemIndex;
-                float d = cfg.out[ch].delay.delay_ms + delta * (k0Held ? 0.05f : 0.5f);
-                if (d < 0.0f) d = 0.0f; if (d > 100.0f) d = 100.0f;
-                dspEngine.setOutputDelay(ch, d, cfg.out[ch].delay.unit, cfg.out[ch].delay.temp_c);
-                storageManager.markConfigChanged();
-            }
-            if (swEv == BTN_CLICK) {
-                _subItemIndex = (_subItemIndex + 1) % 4;
-            } else if (k0Ev == BTN_CLICK) {
-                storageManager.markConfigChanged();
-                setScreen(SCREEN_MAIN_MENU);
+            bool pair = (cfg.setup.out_mode == 0);
+            int maxRow = outRowCount(pair) - 1;   // Mode Pair: 2 baris (OUT 1-2, OUT 3-4)
+            if (_subItemIndex < 0 || _subItemIndex > maxRow) _subItemIndex = 0;
+            int ch = outRowChannel(pair, _subItemIndex);
+            const DelayConfig& dl = cfg.out[ch].delay;
+            if (_inEditMode) {
+                if (delta != 0) {
+                    float d = dl.delay_ms + vd * (k0Held ? 0.05f : 0.5f);
+                    if (d < 0.0f) d = 0.0f; if (d > 100.0f) d = 100.0f;
+                    dspEngine.setOutputDelay(ch, d, dl.unit, dl.temp_c);
+                    storageManager.markConfigChanged();
+                }
+                if (swEv == BTN_CLICK) {
+                    _inEditMode = false;
+                } else if (k0Ev == BTN_CLICK) {
+                    dspEngine.setOutputDelay(ch, _originalFloatVal, dl.unit, dl.temp_c);
+                    _inEditMode = false;
+                }
+            } else {
+                if (delta != 0) {
+                    _subItemIndex += delta;
+                    if (_subItemIndex < 0) _subItemIndex = 0;
+                    if (_subItemIndex > maxRow) _subItemIndex = maxRow;
+                }
+                if (swEv == BTN_CLICK) {
+                    _originalFloatVal = dl.delay_ms;
+                    _inEditMode = true;
+                } else if (swEv == BTN_LONG_PRESS_1S) {
+                    // Tahan SW = reset delay ke 0 ms
+                    dspEngine.setOutputDelay(ch, 0.0f, dl.unit, dl.temp_c);
+                    storageManager.markConfigChanged();
+                    showToast("Delay = 0 ms", 1000);
+                } else if (k0Ev == BTN_CLICK) {
+                    setScreen(SCREEN_MAIN_MENU);
+                }
             }
             break;
         }
 
         case SCREEN_POLARITY: {
+            bool pair = (cfg.setup.out_mode == 0);
+            int maxRow = outRowCount(pair) - 1;
             if (delta != 0) {
-                _subItemIndex = (_subItemIndex + delta) % 4;
-                if (_subItemIndex < 0) _subItemIndex = 3;
+                _subItemIndex += delta;
+                if (_subItemIndex < 0) _subItemIndex = 0;
+                if (_subItemIndex > maxRow) _subItemIndex = maxRow;
             }
+            if (_subItemIndex > maxRow) _subItemIndex = maxRow;
             if (swEv == BTN_CLICK) {
-                int ch = _subItemIndex;
+                int ch = outRowChannel(pair, _subItemIndex);
                 dspEngine.setOutputPolarity(ch, !cfg.out[ch].polarity_invert);
                 storageManager.markConfigChanged();
             } else if (k0Ev == BTN_CLICK) {
@@ -2195,15 +2297,54 @@ void TftDisplay::handleNavigation(int16_t delta, ButtonEvent swEv, ButtonEvent k
         }
 
         case SCREEN_PRESET: {
+            if (_renameActive) {
+                // Editor nama: Putar = ganti huruf, SW = huruf berikutnya, Tahan SW = simpan, K0 = mundur / batal
+                const int nChars = (int)strlen(kNameChars);
+                if (delta != 0) {
+                    int ci = nameCharIndex(_renameBuf[_renamePos]) + delta;
+                    ci %= nChars;
+                    if (ci < 0) ci += nChars;
+                    _renameBuf[_renamePos] = kNameChars[ci];
+                }
+                if (swEv == BTN_CLICK) {
+                    if (_renamePos < 11) {
+                        _renamePos++;
+                        if (_renameBuf[_renamePos] == '\0') _renameBuf[_renamePos] = ' ';
+                    } else {
+                        showToast("Tahan SW = Simpan", 1000);
+                    }
+                } else if (swEv == BTN_LONG_PRESS_1S) {
+                    // Rapikan: buang spasi di belakang, lalu simpan
+                    char name[13];
+                    strncpy(name, _renameBuf, 12);
+                    name[12] = '\0';
+                    int len = (int)strlen(name);
+                    while (len > 0 && name[len - 1] == ' ') name[--len] = '\0';
+                    const char* start = name;
+                    while (*start == ' ') start++;
+                    if (!*start) {
+                        showToast("Nama kosong!", 1200);
+                    } else if (storageManager.renamePreset(_presetSlotSel, start)) {
+                        showToast("Nama tersimpan!", 1200);
+                        _renameActive = false;
+                    } else {
+                        showToast("Gagal ganti nama!", 1200);
+                    }
+                } else if (k0Ev == BTN_CLICK) {
+                    if (_renamePos > 0) _renamePos--;
+                    else { _renameActive = false; showToast("Batal", 800); }
+                }
+                break;
+            }
             if (_presetActionActive) {
                 if (delta != 0) {
                     _presetActionChoice += delta;
                     if (_presetActionChoice < 0) _presetActionChoice = 0;
-                    if (_presetActionChoice > 2) _presetActionChoice = 2;
+                    if (_presetActionChoice > 3) _presetActionChoice = 3;
                 }
                 if (swEv == BTN_CLICK) {
                     if (_presetActionChoice == 0) {
-                        // 1. Opsi LOAD Preset ke DSP
+                        // 1. Muat preset ke DSP
                         static DspPreset loaded;
                         dspEngine.setMasterMute(true);
                         delay(25);
@@ -2214,28 +2355,28 @@ void TftDisplay::handleNavigation(int16_t delta, ButtonEvent swEv, ButtonEvent k
                         }
                         delay(25);
                         dspEngine.setMasterMute(false);
-                        if (ok) {
-                            showToast("Preset Dimuat!");
-                        } else {
-                            showToast("Gagal Memuat!");
-                        }
+                        showToast(ok ? "Preset Dimuat!" : "Gagal Memuat!");
                         _presetActionActive = false;
                     } else if (_presetActionChoice == 1) {
-                        // 2. Opsi SIMPAN DSP Aktif ke Slot Pilihan
+                        // 2. Simpan DSP aktif ke slot
                         dspEngine.setMasterMute(true);
                         delay(25);
                         bool ok = storageManager.savePreset(_presetSlotSel, dspEngine.getConfig());
                         delay(25);
                         dspEngine.setMasterMute(false);
-                        if (ok) {
-                            storageManager.setCurrentSlot(_presetSlotSel);
-                            showToast("Tersimpan ke Slot!");
-                        } else {
-                            showToast("Gagal Menyimpan!");
-                        }
+                        if (ok) storageManager.setCurrentSlot(_presetSlotSel);
+                        showToast(ok ? "Tersimpan ke Slot!" : "Gagal Menyimpan!");
+                        _presetActionActive = false;
+                    } else if (_presetActionChoice == 2) {
+                        // 3. Ganti nama: buka editor dengan nama sekarang
+                        char cur[16];
+                        storageManager.getSlotName(_presetSlotSel, cur, sizeof(cur));
+                        memset(_renameBuf, 0, sizeof(_renameBuf));
+                        strncpy(_renameBuf, cur, 12);
+                        _renamePos = 0;
+                        _renameActive = true;
                         _presetActionActive = false;
                     } else {
-                        // 3. Opsi BATAL
                         _presetActionActive = false;
                     }
                 } else if (k0Ev == BTN_CLICK) {
@@ -2249,7 +2390,7 @@ void TftDisplay::handleNavigation(int16_t delta, ButtonEvent swEv, ButtonEvent k
                 }
                 if (swEv == BTN_CLICK) {
                     _presetActionActive = true;
-                    _presetActionChoice = 0; // Default ke LOAD
+                    _presetActionChoice = 0;
                 } else if (k0Ev == BTN_CLICK) {
                     setScreen(SCREEN_MAIN_MENU);
                 }
@@ -2258,23 +2399,50 @@ void TftDisplay::handleNavigation(int16_t delta, ButtonEvent swEv, ButtonEvent k
         }
 
         case SCREEN_SETUP: {
+            if (_pinActive) {
+                // Dialog kode: Putar = ganti angka, SW = angka berikutnya, K0 = mundur/batal
+                if (delta != 0) {
+                    int d = (_pinDigits[_pinPos] + delta) % 10;
+                    if (d < 0) d += 10;
+                    _pinDigits[_pinPos] = (int8_t)d;
+                }
+                if (swEv == BTN_CLICK) {
+                    if (_pinPos < 3) {
+                        _pinPos++;
+                    } else {
+                        bool ok = true;
+                        for (int i = 0; i < 4; i++) if (_pinDigits[i] != 0) ok = false; // kode 0000
+                        _pinActive = false;
+                        if (ok) {
+                            storageManager.factoryReset();
+                            dspEngine.setConfig(StorageManager::getFactoryPreset());
+                            webServerDsp.setWifiMode(DSP_WIFI_OFF);
+                            showToast("Factory Reset Selesai!", 2000);
+                        } else {
+                            showToast("Kode salah!", 1500);
+                        }
+                    }
+                } else if (k0Ev == BTN_CLICK) {
+                    if (_pinPos > 0) _pinPos--;
+                    else { _pinActive = false; showToast("Reset dibatalkan", 1000); }
+                }
+                break;
+            }
             if (_inEditMode) {
                 if (delta != 0) {
                     if (_subItemIndex == 0) {
                         // Ubah Mode WiFi (0: Off, 1: AP, 2: Station) — HANYA ubah di memori saat scrolling!
-                        static DspPreset newCfg;
-                        newCfg = cfg;
-                        int m = (int)newCfg.setup.wifi_mode + delta;
+                        SetupConfig su = cfg.setup;
+                        int m = (int)su.wifi_mode + delta;
                         if (m < 0) m = 0; if (m > 2) m = 2;
-                        newCfg.setup.wifi_mode = (uint8_t)m;
-                        dspEngine.setConfig(newCfg);
+                        su.wifi_mode = (uint8_t)m;
+                        dspEngine.setSetup(su);
                         storageManager.markConfigChanged();
                     } else if (_subItemIndex == 1) {
                         // Ubah Akses Web (0: Penuh, 1: Read-Only)
-                        static DspPreset newCfg;
-                        newCfg = cfg;
-                        newCfg.setup.web_access = (delta > 0);
-                        dspEngine.setConfig(newCfg);
+                        SetupConfig su = cfg.setup;
+                        su.web_access = (delta > 0);
+                        dspEngine.setSetup(su);
                         storageManager.markConfigChanged();
                     }
                 }
@@ -2283,9 +2451,12 @@ void TftDisplay::handleNavigation(int16_t delta, ButtonEvent swEv, ButtonEvent k
                     // Terapkan mode WiFi hanya saat user menekan konfirmasi!
                     if (_subItemIndex == 0) {
                         webServerDsp.setWifiMode(cfg.setup.wifi_mode);
+                        // WiFi hanya menyala sampai alat dimatikan (boot berikutnya selalu Off)
+                        showToast(cfg.setup.wifi_mode == DSP_WIFI_OFF ? "WiFi OFF" : "WiFi ON s/d alat mati", 1800);
+                    } else {
+                        storageManager.markConfigChanged();
+                        showToast("Pengaturan Disimpan!");
                     }
-                    storageManager.markConfigChanged();
-                    showToast("Pengaturan Disimpan!");
                 } else if (k0Ev == BTN_CLICK) {
                     _inEditMode = false;
                 }
@@ -2303,31 +2474,65 @@ void TftDisplay::handleNavigation(int16_t delta, ButtonEvent swEv, ButtonEvent k
                     } else if (_subItemIndex == 2) {
                         showToast("Pass: admin123", 2000);
                     } else if (_subItemIndex == 3) {
-                        if (!_resetConfirmActive) {
-                            _resetConfirmActive = true;
-                            _resetConfirmTime = millis();
-                            showToast("Klik lagi / Tahan utk Reset!", 2500);
-                        } else {
-                            // Eksekusi Reset Sistem & DSP
-                            _resetConfirmActive = false;
-                            storageManager.factoryReset();
-                            dspEngine.setConfig(StorageManager::getFactoryPreset());
-                            webServerDsp.setWifiMode(DSP_WIFI_AP);
-                            showToast("Factory Reset Selesai!");
-                        }
+                        // Factory Reset wajib memasukkan kode 4 digit (0000)
+                        _pinActive = true;
+                        _pinPos = 0;
+                        for (int i = 0; i < 4; i++) _pinDigits[i] = 5; // mulai dari 5: harus diputar ke 0
                     }
-                } else if (swEv == BTN_LONG_PRESS_1S && _subItemIndex == 3) {
-                    // Eksekusi Reset via Tahan Tombol 1-2 detik
-                    _resetConfirmActive = false;
-                    storageManager.factoryReset();
-                    dspEngine.setConfig(StorageManager::getFactoryPreset());
-                    webServerDsp.setWifiMode(DSP_WIFI_AP);
-                    showToast("Factory Reset Selesai!");
                 } else if (k0Ev == BTN_CLICK) {
                     _resetConfirmActive = false;
                     setScreen(SCREEN_MAIN_MENU);
                 }
             }
+            break;
+        }
+
+        case SCREEN_PINK_NOISE: {
+            if (_inEditMode) {
+                if (delta != 0) {
+                    if (_subItemIndex == 2) {
+                        _toneLevelDb += vd * 1.0f;
+                        if (_toneLevelDb < -60.0f) _toneLevelDb = -60.0f;
+                        if (_toneLevelDb > 0.0f) _toneLevelDb = 0.0f;
+                    } else if (_subItemIndex == 3) {
+                        int t = _toneTarget + delta;   // -1 = semua, 0..3
+                        if (t < -1) t = -1;
+                        if (t > 3) t = 3;
+                        _toneTarget = (int8_t)t;
+                    } else if (_subItemIndex == 4) {
+                        _toneFreq = stepFreq(_toneFreq, vd, k0Held);
+                    }
+                    applyTone();
+                }
+                if (swEv == BTN_CLICK || k0Ev == BTN_CLICK) _inEditMode = false;
+            } else {
+                if (delta != 0) {
+                    _subItemIndex += delta;
+                    if (_subItemIndex < 0) _subItemIndex = 0;
+                    if (_subItemIndex > 4) _subItemIndex = 4;
+                }
+                if (swEv == BTN_CLICK) {
+                    if (_subItemIndex == 0) {
+                        _toneOn = !_toneOn;
+                        applyTone();
+                        showToast(_toneOn ? "Sinyal uji ON" : "Sinyal uji OFF", 1000);
+                    } else if (_subItemIndex == 1) {
+                        _toneType = (_toneType == 1) ? 0 : 1;
+                        applyTone();
+                    } else if (_subItemIndex == 4 && _toneType == 1) {
+                        showToast("Frek hanya utk Sine", 1200);
+                    } else {
+                        _inEditMode = true;
+                    }
+                } else if (k0Ev == BTN_CLICK) {
+                    setScreen(SCREEN_MAIN_MENU);
+                }
+            }
+            break;
+        }
+
+        case SCREEN_ABOUT: {
+            if (k0Ev == BTN_CLICK || swEv == BTN_CLICK) setScreen(SCREEN_MAIN_MENU);
             break;
         }
 

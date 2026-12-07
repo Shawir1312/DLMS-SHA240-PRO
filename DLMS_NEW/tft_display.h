@@ -24,6 +24,8 @@ enum ScreenMode {
     SCREEN_POLARITY,
     SCREEN_PRESET,
     SCREEN_SETUP,
+    SCREEN_PINK_NOISE,
+    SCREEN_ABOUT,
     SCREEN_BOOT
 };
 
@@ -80,16 +82,36 @@ private:
     int8_t _modeOptionSel;      // 0 = Mode 1 (Pair), 1 = Mode 2 (Individual)
     int8_t _peqTarget;          // 0=In A, 1=In B, 2=Out 1, 3=Out 2, 4=Out 3, 5=Out 4 (or 2=Out 1-2, 3=Out 3-4 in Mode 1)
     int8_t _peqBand;            // 0..7 (Output) atau 0..3 (Input)
-    int8_t _peqEditField;       // 0=Channel, 1=Band, 2=Freq, 3=Gain, 4=Q, 5=Type, 6=Bypass
-    int8_t _xoverCh;            // 0=Out 1, 1=Out 2, 2=Out 3, 3=Out 4 (or 0=Out 1-2, 2=Out 3-4 in Mode 1)
-    int8_t _xoverEditField;     // 0=Tab, 1=HPF On/Off, 2=HPF Freq, 3=HPF Type, 4=HPF Slope, 5=LPF On/Off, 6=LPF Freq, 7=LPF Type, 8=LPF Slope
+    int8_t _peqEditField;       // Langkah 3: 0=Freq, 1=Gain, 2=Q, 3=Tipe, 4=Status
+    int8_t _peqLevel;           // 0 = pilih kanal, 1 = pilih band, 2 = edit band
+    int8_t _xoverCh;            // Baris output (Mode 1: 0=OUT 1-2, 1=OUT 3-4; Mode 2: 0..3)
+    int8_t _xoverEditField;     // Langkah 3: 0=Status, 1=Frekuensi, 2=Tipe, 3=Slope
+    int8_t _xoverLevel;         // 0 = pilih output, 1 = pilih HPF/LPF, 2 = edit filter
+    int8_t _xoverFilter;        // 0 = HPF, 1 = LPF
     int8_t _routingRow;         // 0..5 (In A, In B, Out 1..4)
     int8_t _routingEditCol;     // 0=Source, 1=Gain, 2=Mute
     int8_t _presetSlotSel;      // 1..10
     bool _presetActionActive;   // true saat dialog modal Load/Simpan aktif
-    int8_t _presetActionChoice; // 0=Load, 1=Simpan, 2=Batal
+    int8_t _presetActionChoice; // 0=Muat, 1=Simpan, 2=Ganti nama, 3=Batal
+    // Editor nama preset (maks 12 huruf)
+    bool _renameActive;
+    char _renameBuf[13];
+    int8_t _renamePos;
     bool _resetConfirmActive;   // true saat menunggu konfirmasi Factory Reset
     uint32_t _resetConfirmTime; // timestamp batas konfirmasi reset
+
+    // Dialog kode PIN Factory Reset (kode 0000)
+    bool _pinActive;
+    int8_t _pinDigits[4];
+    int8_t _pinPos;
+
+    // Generator sinyal uji (Pink Noise / Sine)
+    bool _toneOn;
+    uint8_t _toneType;          // 1 = Pink Noise, 0 = Sine
+    float _toneLevelDb;         // -60..0 dBFS
+    int8_t _toneTarget;         // -1 = semua, 0..3 = Out 1..4
+    float _toneFreq;            // Hz (sine)
+    void applyTone();
 
     // Peak Hold Tracker untuk 6 Kanal VU Meter
     float _peakHoldDb[6];
@@ -114,6 +136,8 @@ private:
     void renderPolarityScreen();
     void renderPresetScreen();
     void renderSetupScreen();
+    void renderPinkNoiseScreen();
+    void renderAboutScreen();
     void renderToast();
 
     // Helper Graphics & Icons

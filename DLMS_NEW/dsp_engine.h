@@ -40,6 +40,13 @@ public:
 
     void setMasterMute(bool mute);
 
+    // Ubah pengaturan sistem saja (WiFi, mode web, dll) tanpa membangun ulang filter/delay -> tanpa glitch audio
+    void setSetup(const SetupConfig& setup);
+    // Ganti Mode 1 (Pair) / Mode 2 (Individual) tanpa reset buffer audio
+    void setOutMode(uint8_t mode);
+    // Ganti nama preset aktif di memori (agar simpan otomatis tidak mengembalikan nama lama)
+    void setPresetName(const char* name);
+
     // Test tone generator
     void setTestSignal(bool enabled, uint8_t type, float freq, float level_db, int8_t target_ch);
 
@@ -91,6 +98,7 @@ private:
 
     // Limiter state & lookahead buffer
     static const int LIMITER_LOOKAHEAD = 32;
+    static_assert((LIMITER_LOOKAHEAD & (LIMITER_LOOKAHEAD - 1)) == 0, "lookahead harus pangkat 2 (index pakai mask)");
     float _limiterLookahead[4][LIMITER_LOOKAHEAD];
     uint8_t _limiterLookaheadIdx[4];
     float _limiterEnvelope[4];

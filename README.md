@@ -30,34 +30,34 @@ Prosesor speaker digital (DSP) 2 Input / 4 Output berbasis ESP32-S3 performa tin
 
 Semua pin telah disesuaikan dengan skema PCB dan rekomendasi PRD:
 
-### Jalur Bus I2S Audio (Layout PCB)
+### Jalur Bus I2S Audio (Layout PCB & PCM1808 Master Mode)
 | Fungsi | GPIO | Pin Modul | Keterangan |
 |---|---|---|---|
-| **I2S BCK (Shared)** | `GPIO 15` | BCK PCM1808 / Pin 26 ESP32 BT | Bit Clock bersama (Solder PCB) |
-| **I2S LRCK / WS (Shared)** | `GPIO 16` | LRCK PCM1808 / Pin 25 ESP32 BT | Word Select bersama (Solder PCB) |
-| **I2S DATA OUT ke DAC1** | `GPIO 17` | DIN PCM5102 #1 | Output Kanal 1 & 2 (Solder PCB) |
-| **I2S DATA OUT ke DAC2** | `GPIO 5`  | DIN PCM5102 #2 | Output Kanal 3 & 4 (Solder PCB - TETAP AKTIF!) |
-| **I2S DATA IN dari ADC/BT** | `GPIO 4`  | OUT PCM1808 / Pin 22 ESP32 BT | Input Audio Kanal A & B |
-| **I2S MCLK ke ADC** | `GPIO 6`  | SCK PCM1808 | Master Clock (NC saat pakai BT) |
-| **Soft-Mute DAC1** | `GPIO 7`  | XMT PCM5102 #1 | High = On, Low = Mute (Solder PCB) |
-| **Soft-Mute DAC2** | `GPIO 18` | XMT PCM5102 #2 | High = On, Low = Mute (Solder PCB) |
-
-> [!NOTE]
-> **Mode Input Bluetooth Sementara (ESP32 BT Receiver ke ESP32-S3):**
-> - **Pin 26 (BCK)** ESP32 BT -> **Pin BCK** Socket ADC PCB (`GPIO 15`)
-> - **Pin 25 (LRCK)** ESP32 BT -> **Pin LRCK** Socket ADC PCB (`GPIO 16`)
-> - **Pin 22 (DOUT)** ESP32 BT -> **Pin OUT/DATA** Socket ADC PCB (`GPIO 4`)
-> - **GND** ESP32 BT -> **GND** PCB (Wajib Terhubung)
-> - Dengan skema ini, **DAC2 (Output 3 & 4)** tetap menyala normal dan seluruh 4 kanal aktif!
+| **I2S MCLK ke ADC** | `GPIO 16` | Pin 6 SCKI PCM1808 | Master Clock (12.288 MHz @ 48kHz) |
+| **I2S BCK (Shared)** | `GPIO 4`  | Pin 8 BCK PCM1808 / Dual DAC | Bit Clock bersama (3.072 MHz) |
+| **I2S LRCK / WS (Shared)** | `GPIO 5`  | Pin 7 LRCK PCM1808 / Dual DAC | Word Select bersama (48 kHz) |
+| **I2S DATA IN dari ADC** | `GPIO 6`  | Pin 9 DOUT PCM1808 | Input Audio Kanal A & B (24-bit I2S) |
+| **I2S DATA OUT ke DAC1** | `GPIO 15` | DIN PCM5102 #1 | Output Kanal 1 & 2 (DAC1) |
+| **I2S DATA OUT ke DAC2** | `GPIO 7`  | DIN PCM5102 #2 | Output Kanal 3 & 4 (DAC2) |
+| **Soft-Mute DAC1 / DAC2**| `-1`      | XMT PCM5102 | Tidak dipakai / Hardwired High |
 
 ### Layar TFT ST7735 1.8" (SPI)
 | Fungsi | GPIO | Pin Layar | Keterangan |
 |---|---|---|---|
-| **TFT CS** | `GPIO 10` | CS | Chip Select |
-| **TFT DC** | `GPIO 9`  | DC / RS | Data / Command |
-| **TFT RST** | `GPIO 14` | RES / RST | Reset |
-| **TFT MOSI** | `GPIO 11` | SDA / DIN | SPI MOSI Data |
-| **TFT SCLK** | `GPIO 12` | SCL / SCK | SPI Clock (27 MHz) |
+| **TFT CS** | `GPIO 42` | CS | Chip Select |
+| **TFT DC** | `GPIO 40` | DC / RS | Data / Command |
+| **TFT RST** | `GPIO 41` | RES / RST | Reset |
+| **TFT MOSI** | `GPIO 39` | SDA / DIN | SPI MOSI Data |
+| **TFT SCLK** | `GPIO 38` | SCL / SCK | SPI Clock |
+| **TFT BL** | `GPIO 8`  | BLK / LED | Backlight PWM |
+
+### Kontrol Fisik & Encoder (EC11 + Tombol K0)
+| Fungsi | GPIO | Pin Hardware | Keterangan |
+|---|---|---|---|
+| **Encoder CLK** | `GPIO 14` | Pin A (CLK) | Rotary Encoder |
+| **Encoder DT**  | `GPIO 13` | Pin B (DT)  | Rotary Encoder |
+| **Encoder SW**  | `GPIO 12` | Pin SW      | Push Switch Encoder |
+| **Tombol K0**   | `GPIO 1`  | Tombol K0   | Tombol Back / Exit |
 | **TFT Backlight** | `GPIO 8` | BLK / LED | PWM LEDC Dimmer (10 - 100%) |
 
 ### Kontrol Fisik (Header SZYTF EC11 + Tombol K0)

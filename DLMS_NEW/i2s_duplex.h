@@ -5,8 +5,8 @@
 
 // ============================================================================
 // DUAL I2S DRIVER (MASTER FULL-DUPLEX + SLAVE TX)
-// I2S0: Master (MCLK GPIO 6, BCK GPIO 15, LRCK GPIO 16, DIN GPIO 4, DOUT1 GPIO 17)
-// I2S1: Slave TX (BCK GPIO 15, LRCK GPIO 16, DOUT2 GPIO 5)
+// I2S0: Master (MCLK GPIO 16, BCK GPIO 4, LRCK GPIO 5, DIN GPIO 6, DOUT1 GPIO 15)
+// I2S1: Slave TX (BCK GPIO 4, LRCK GPIO 5, DOUT2 GPIO 7)
 // ============================================================================
 
 class I2sDuplex {

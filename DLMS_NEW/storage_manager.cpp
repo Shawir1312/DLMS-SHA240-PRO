@@ -116,7 +116,7 @@ const DspPreset& StorageManager::getFactoryPreset() {
         s_factoryPreset.setup.hold_time_ms = 1000;
         s_factoryPreset.setup.auto_lock_screen = false;
         s_factoryPreset.setup.mute_on_boot = false;
-        s_factoryPreset.setup.wifi_mode = DSP_WIFI_AP;
+        s_factoryPreset.setup.wifi_mode = DSP_WIFI_OFF; // default mati
         s_factoryPreset.setup.web_access = WEB_ACCESS_FULL;
         s_factoryPreset.setup.out_mode = 0; // Mode 1 Default: Stereo Pair (Out 1-2 & Out 3-4 Linked)
         strncpy(s_factoryPreset.setup.wifi_ssid, "DLMS-DSP-SHAWIR", sizeof(s_factoryPreset.setup.wifi_ssid));
@@ -378,8 +378,11 @@ bool StorageManager::savePreset(uint8_t slot, const DspPreset& preset) {
 }
 
 bool StorageManager::renamePreset(uint8_t slot, const char* new_name) {
-    if (slot == FACTORY_SLOT || slot > MAX_USER_PRESETS || !new_name) return false;
-    if (!loadPreset(slot, s_tempPreset)) return false;
+    if (slot == FACTORY_SLOT || slot > MAX_USER_PRESETS || !new_name || !new_name[0]) return false;
+    // Slot yang belum pernah disimpan belum punya file: mulai dari setting pabrik
+    if (!loadPreset(slot, s_tempPreset)) s_tempPreset = getFactoryPreset();
+    // Slot aktif: ganti juga nama di memori DSP, kalau tidak simpan otomatis menulis nama lama lagi
+    if (slot == _currentSlot) dspEngine.setPresetName(new_name);
 
     strncpy(s_tempPreset.name, new_name, sizeof(s_tempPreset.name) - 1);
     s_tempPreset.name[sizeof(s_tempPreset.name) - 1] = '\0';
@@ -387,7 +390,18 @@ bool StorageManager::renamePreset(uint8_t slot, const char* new_name) {
         strncpy(_slotNames[slot], new_name, sizeof(_slotNames[slot]) - 1);
         _slotNames[slot][sizeof(_slotNames[slot]) - 1] = '\0';
     }
-    return savePreset(slot, s_tempPreset);
+    // savePreset() menjadikan slot tujuan sebagai slot aktif; ganti nama tidak boleh memindahkan slot aktif
+    uint8_t keepSlot = _currentSlot;
+    bool ok = savePreset(slot, s_tempPreset);
+    if (_currentSlot != keepSlot) {
+        _currentSlot = keepSlot;
+        File fSlot = LittleFS.open("/active_slot.txt", "w");
+        if (fSlot) {
+            fSlot.print(_currentSlot);
+            fSlot.close();
+        }
+    }
+    return ok;
 }
 
 bool StorageManager::copyPreset(uint8_t src_slot, uint8_t dst_slot) {
