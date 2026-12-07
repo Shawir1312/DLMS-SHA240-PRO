@@ -1,156 +1,274 @@
-# Audio DSP Speaker Processor (ESP32-S3) — DLMS v1.0
+<div align="center">
 
-Prosesor speaker digital (DSP) 2 Input / 4 Output berbasis ESP32-S3 performa tinggi. Mengatur routing matrix 2x4, input/output gain, crossover filter multi-orde, 40-band PEQ, peak limiter dengan lookahead, delay 0-100 ms akurat sampel, dan polaritas fasa per kanal. Dikontrol penuh secara mandiri lewat layar TFT ST7735 1.8" (160x128) dan Rotary Encoder EC11 + tombol K0, serta kendali nirkabel jarak jauh via WiFi Web Dashboard responsif.
+<img src="docs/images/lcd_boot.png" alt="Layar boot DLMS SHA240 PRO" width="360">
+
+# 🔊 DLMS SHA240 PRO
+
+### Audio DSP Speaker Processor 2 In / 4 Out berbasis ESP32-S3
+
+Crossover, PEQ, limiter, delay & routing — diatur langsung dari layar LCD dan rotary encoder, atau lewat WiFi dari HP / laptop.
+
+![ESP32-S3](https://img.shields.io/badge/MCU-ESP32--S3-E7352C?style=for-the-badge&logo=espressif&logoColor=white)
+![Arduino](https://img.shields.io/badge/Arduino-ESP32%20Core%203.x-00878F?style=for-the-badge&logo=arduino&logoColor=white)
+![Audio](https://img.shields.io/badge/Audio-48kHz%20%2F%2032--bit-FF8C00?style=for-the-badge&logo=soundcharts&logoColor=white)
+![Channels](https://img.shields.io/badge/I%2FO-2%20In%20%2F%204%20Out-8A2BE2?style=for-the-badge)
+
+**[✨ Fitur](#-fitur-utama)** · **[🖥️ Tampilan](#️-tampilan-lcd)** · **[🔌 Wiring](#-wiring-hardware)** · **[🎛️ Kontrol](#️-cara-pakai-kontrol-fisik)** · **[📶 Web](#-kontrol-lewat-wifi)** · **[⚙️ Upload](#️-compile--upload)** · **[🛠️ Troubleshooting](#️-troubleshooting)**
+
+</div>
 
 ---
 
-## 1. Spesifikasi Utama & Metrik Kinerja
+## ✨ Fitur Utama
 
-| Parameter | Spesifikasi |
+| | Fitur | Keterangan |
+|:-:|---|---|
+| 🎚️ | **Routing 2×4** | Tiap output bisa ambil In A, In B, A+B (mono sum) atau Off |
+| 🔀 | **Crossover HPF / LPF** | Butterworth (6–48 dB/okt), Linkwitz-Riley (12/24/36/48), Bessel (12/18/24) |
+| 📈 | **Parametric EQ** | 4 band per input + 8 band per output — tipe Peak, Low Shelf, Notch |
+| 🛡️ | **Peak Limiter** | Lookahead 32 sampel, threshold −40…0 dBFS, attack & release bisa diatur |
+| ⏱️ | **Delay / Time Align** | 0–100 ms per output, tampil juga dalam meter (kompensasi suhu udara) |
+| 🔄 | **Polarity** | Normal 0° / Invert 180° tanpa bunyi klik |
+| 🔗 | **Mode Output** | Mode 1 *Pair* (Out 1-2 & 3-4 terhubung) atau Mode 2 *4-Way* individual |
+| 🎵 | **Pink Noise / Sine** | Generator sinyal uji untuk tuning, level & output bisa dipilih |
+| 💾 | **10 Slot Preset** | Muat, simpan, **ganti nama** — tersimpan di flash (LittleFS) dengan CRC32 |
+| 🖥️ | **LCD Berwarna** | Meter LED 6 kanal, menu berwarna, editor PEQ & crossover 3 langkah |
+| 📶 | **Web Dashboard** | Responsif untuk HP & desktop, sinkron 2 arah dengan LCD |
+| 🔒 | **Keamanan** | Kunci layar, kunci otomatis 10 menit, Factory Reset pakai kode PIN |
+| ⚡ | **Hemat CPU** | DSP diproses per blok 32 sampel di Core 1, UI & web di Core 0 |
+
+---
+
+## 🖥️ Tampilan LCD
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/images/lcd_home.png" width="240"><br><b>🏠 Home</b><br><sub>Meter LED 6 kanal, angka peak dB</sub></td>
+    <td align="center"><img src="docs/images/lcd_menu.png" width="240"><br><b>📋 Menu</b><br><sub>11 menu berwarna</sub></td>
+    <td align="center"><img src="docs/images/lcd_home_locked.png" width="240"><br><b>🔒 Terkunci</b><br><sub>Tidak ada kanal yang bisa dipilih</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/images/lcd_peq1_kanal.png" width="240"><br><b>📈 PEQ — Langkah 1</b><br><sub>Pilih kanal</sub></td>
+    <td align="center"><img src="docs/images/lcd_peq2_band.png" width="240"><br><b>📈 PEQ — Langkah 2</b><br><sub>Pilih band di kurva</sub></td>
+    <td align="center"><img src="docs/images/lcd_xo2_filter.png" width="240"><br><b>🔀 Crossover</b><br><sub>Kurva HPF / LPF</sub></td>
+  </tr>
+  <tr>
+    <td align="center"><img src="docs/images/lcd_routing.png" width="240"><br><b>🎚️ Routing & Gain</b></td>
+    <td align="center"><img src="docs/images/lcd_noise.png" width="240"><br><b>🎵 Pink Noise</b></td>
+    <td align="center"><img src="docs/images/lcd_preset_nama.png" width="240"><br><b>✏️ Ganti Nama Preset</b></td>
+  </tr>
+</table>
+
+---
+
+## 🧩 Spesifikasi
+
+| Komponen | Detail |
 |---|---|
-| **MCU Core** | ESP32-S3 Dual-Core Xtensa LX7 @ 240 MHz |
-| **Arsitektur Task** | Core 1: `audio_task` (Prioritas Real-Time Tertinggi) <br> Core 0: `ui_task` (30 FPS Sprite) & `web_task` (WiFi/REST) |
-| **Format Audio I2S** | 48 kHz, 32-bit Philips format, matematika internal float 32-bit |
-| **Ukuran Blok Proses** | 32 sampel per blok (~0.67 ms), latensi total sistem < 3 ms |
-| **Input Analog** | 2 Kanal (In A & In B) via PCM1808 Stereo ADC I2S |
-| **Output Analog** | 4 Kanal via 2x PCM5102 Stereo DAC (DAC1 = Out 1/2, DAC2 = Out 3/4) |
-| **Routing Matrix** | 2x4 Patching: In A, In B, A+B Mono Sum (-6dB), Mute/Off |
-| **Parametric EQ** | 4-Band per Input (8 band) + 8-Band per Output (32 band) = Total 40 Band PEQ |
-| **Crossover Filter** | Cascaded Biquads (HPF & LPF per output): <br> • Butterworth (6, 12, 18, 24, 36, 48 dB/okt) <br> • Linkwitz-Riley (12, 24, 36, 48 dB/okt: LR2, LR4, LR6, LR8) <br> • Bessel (12, 18, 24 dB/okt) |
-| **Output Limiter** | Peak Limiter dengan 32-sample lookahead buffer, attack 0.1-100ms, release 10-2000ms, threshold -40 s.d 0 dBFS, real-time GR metering |
-| **Time Alignment** | Delay 0 s.d 100 ms per kanal (resolusi 1 sampel = ~20.8 µs) dengan konversi jarak meter/feet dan kompensasi suhu udara |
-| **Polaritas Fasa** | Normal (0°) / Invert (180°) dengan crossfade tanpa klik |
-| **Penyimpanan Preset**| 10 Slot Pengguna + 1 Slot Factory (Read-Only) di Flash NVS dengan checksum CRC32 dan auto-save debounce 3 detik |
-| **Layar & Antarmuka** | TFT ST7735 1.8" (160x128 landscape), Full Sprite Framebuffer 40 KB di SRAM (100% flicker-free @ 30 FPS), PWM Backlight |
-| **Kendali Jarak Jauh**| WiFi SoftAP ("AudioDSP-xxxx"), Captive Portal, REST JSON API, 10 Hz Real-Time Telemetri VU Meter |
+| 🧠 **MCU** | ESP32-S3 Dual-Core Xtensa LX7 @ 240 MHz |
+| 🎙️ **ADC** | PCM1808 stereo (In A & In B), 24-bit dalam slot I2S 32-bit |
+| 🔈 **DAC** | 2× PCM5102 — DAC1 = Out 1/2, DAC2 = Out 3/4 |
+| 🎼 **Format audio** | 48 kHz, I2S Philips 32-bit, proses internal float 32-bit |
+| ⏲️ **Clock** | ESP32-S3 sebagai **master**: MCLK 12.288 MHz, BCK 3.072 MHz, LRCK 48 kHz |
+| 📦 **Blok proses** | 32 sampel (~0.67 ms) |
+| 🖼️ **Layar** | TFT ST7735 1.8" 160×128, framebuffer penuh (tanpa kedip) |
+| 🕹️ **Kontrol** | Rotary encoder EC11 + tombol K0 |
+| 🧵 **Task** | Core 1: audio (prioritas tertinggi) · Core 0: LCD, encoder, web |
 
 ---
 
-## 2. Diagram Pinout Hardware ESP32-S3
+## 🔌 Wiring Hardware
 
-Semua pin telah disesuaikan dengan skema PCB dan rekomendasi PRD:
+### 🎧 Audio I2S
 
-### Jalur Bus I2S Audio (Layout PCB & PCM1808 Master Mode)
-| Fungsi | GPIO | Pin Modul | Keterangan |
-|---|---|---|---|
-| **I2S MCLK ke ADC** | `GPIO 16` | Pin 6 SCKI PCM1808 | Master Clock (12.288 MHz @ 48kHz) |
-| **I2S BCK (Shared)** | `GPIO 4`  | Pin 8 BCK PCM1808 / Dual DAC | Bit Clock bersama (3.072 MHz) |
-| **I2S LRCK / WS (Shared)** | `GPIO 5`  | Pin 7 LRCK PCM1808 / Dual DAC | Word Select bersama (48 kHz) |
-| **I2S DATA IN dari ADC** | `GPIO 6`  | Pin 9 DOUT PCM1808 | Input Audio Kanal A & B (24-bit I2S) |
-| **I2S DATA OUT ke DAC1** | `GPIO 15` | DIN PCM5102 #1 | Output Kanal 1 & 2 (DAC1) |
-| **I2S DATA OUT ke DAC2** | `GPIO 7`  | DIN PCM5102 #2 | Output Kanal 3 & 4 (DAC2) |
-| **Soft-Mute DAC1 / DAC2**| `-1`      | XMT PCM5102 | Tidak dipakai / Hardwired High |
+| Fungsi | GPIO | Ke |
+|---|:-:|---|
+| MCLK / SCKI | `16` | PCM1808 pin 6 (SCKI) |
+| BCK (bersama) | `4` | PCM1808 pin 8 + BCK kedua PCM5102 |
+| LRCK (bersama) | `5` | PCM1808 pin 7 + LRCK kedua PCM5102 |
+| Data ADC | `6` | PCM1808 pin 9 (DOUT) |
+| Data DAC1 | `15` | DIN PCM5102 #1 (Out 1 & 2) |
+| Data DAC2 | `7` | DIN PCM5102 #2 (Out 3 & 4) |
 
-### Layar TFT ST7735 1.8" (SPI)
-| Fungsi | GPIO | Pin Layar | Keterangan |
-|---|---|---|---|
-| **TFT CS** | `GPIO 42` | CS | Chip Select |
-| **TFT DC** | `GPIO 40` | DC / RS | Data / Command |
-| **TFT RST** | `GPIO 41` | RES / RST | Reset |
-| **TFT MOSI** | `GPIO 39` | SDA / DIN | SPI MOSI Data |
-| **TFT SCLK** | `GPIO 38` | SCL / SCK | SPI Clock |
-| **TFT BL** | `GPIO 8`  | BLK / LED | Backlight PWM |
+> [!IMPORTANT]
+> **XSMT PCM5102 wajib ke 3.3V** (jumper 3 = **H** di modul ungu, atau resistor 10k ke 3.3V). Pin XSMT yang mengambang menyebabkan **desis** atau suara putus-putus.
+> Jumper lain di PCM5102: FLT, DEMP, FMT = **L**. Pada PCM1808: **FMT0, FMT1, MD0, MD1 ke GND** (I2S, mode slave).
 
-### Kontrol Fisik & Encoder (EC11 + Tombol K0)
-| Fungsi | GPIO | Pin Hardware | Keterangan |
-|---|---|---|---|
-| **Encoder CLK** | `GPIO 14` | Pin A (CLK) | Rotary Encoder |
-| **Encoder DT**  | `GPIO 13` | Pin B (DT)  | Rotary Encoder |
-| **Encoder SW**  | `GPIO 12` | Pin SW      | Push Switch Encoder |
-| **Tombol K0**   | `GPIO 1`  | Tombol K0   | Tombol Back / Exit |
-| **TFT Backlight** | `GPIO 8` | BLK / LED | PWM LEDC Dimmer (10 - 100%) |
+### 🖥️ Layar TFT ST7735
 
-### Kontrol Fisik (Header SZYTF EC11 + Tombol K0)
-| Fungsi | GPIO | Pin Fisik | Keterangan |
-|---|---|---|---|
-| **Encoder A (CLK)** | `GPIO 41` | CLK | Fase A Interrupt |
-| **Encoder B (DT)** | `GPIO 42` | DT | Fase B Interrupt |
-| **Encoder SW (Push)** | `GPIO 2`  | SW / PUSH | Tombol Putar (Select / Edit / Confirm) |
-| **Tombol K0** | `GPIO 1`  | K0 | Push Button (Back / Cancel / Menu) |
+| Fungsi | GPIO |
+|---|:-:|
+| CS | `42` |
+| DC / RS | `40` |
+| RST | `41` |
+| MOSI / SDA | `39` |
+| SCLK / SCK | `38` |
+| BLK | 3.3V langsung *(atau isi `TFT_BL_PIN` untuk dimming PWM)* |
+
+### 🕹️ Encoder & Tombol
+
+| Fungsi | GPIO |
+|---|:-:|
+| Encoder CLK (A) | `14` |
+| Encoder DT (B) | `13` |
+| Encoder SW | `12` |
+| Tombol K0 | `1` |
+
+Semua pin bisa diubah di [`DLMS_NEW/hal_pins.h`](DLMS_NEW/hal_pins.h).
 
 ---
 
-## 3. Panduan Navigasi & Kontrol Fisik
+## 🎛️ Cara Pakai Kontrol Fisik
 
-Antarmuka dirancang untuk operasi cepat di lapangan tanpa PC:
+### 🏠 Di layar Home
 
-- **Di Layar HOME**:
-  - **Putar Encoder**: Memilih kanal yang ingin dipantau/diatur (`In A`, `In B`, `Out 1`, `Out 2`, `Out 3`, `Out 4`).
-  - **Tekan Encoder (SW)**: Masuk ke mode edit cepat gain kanal terpilih.
-  - **Tahan Encoder (SW) 1 Detik**: Mute / Unmute kanal terpilih.
-  - **Tekan Tombol K0**: Membuka Menu Utama (Routing, Crossover, PEQ, Limiter, Delay, Polarity, Preset, Setup).
-- **Di Dalam Menu & Parameter**:
-  - **Putar Encoder**: Memindahkan item kursor atau mengubah nilai parameter secara *live* (langsung terdengar di audio tanpa klik).
-  - **Putar Cepat**: Akselerasi langkah otomatis (10x lipat).
-  - **Putar sambil Menahan Tombol K0**: Langkah halus (*fine adjustment* 0.1 dB / 1 Hz).
-  - **Tekan Encoder (SW)**: Masuk ke submenu atau konfirmasi perubahan nilai.
-  - **Tekan Tombol K0**: Kembali 1 tingkat ke atas atau membatalkan perubahan (mengembalikan nilai semula).
-  - **Tahan Tombol K0 1 Detik**: Pintasan langsung kembali ke Layar HOME.
-- **Kunci Layar (Screen Lock)**:
-  - **Tahan Tombol K0 + Encoder SW bersamaan selama 2 detik**: Mengunci / Membuka kunci layar agar pengaturan tidak sengaja terputar saat pertunjukan/acara berlangsung.
+| Aksi | Fungsi |
+|---|---|
+| 🔄 Putar | Pilih kanal (In A, In B, Out 1–4) |
+| 👆 Klik SW | Edit gain kanal → putar untuk ubah → SW = OK, K0 = batal |
+| ✋ Tahan SW 1 dtk | Mute / unmute kanal |
+| 👆 Klik K0 | Buka menu |
+| ✋ Tahan K0 3 dtk | **Kunci layar** |
+| ✋ Tahan K0 4 dtk *(saat terkunci)* | **Buka kunci** |
 
----
+### 📋 Di dalam menu
 
-## 4. WiFi Remote Dashboard & Web Control
+| Aksi | Fungsi |
+|---|---|
+| 🔄 Putar pelan | Langkah halus |
+| ⚡ Putar cepat | Langkah besar (akselerasi otomatis) |
+| 🔄 Putar sambil tahan K0 | Langkah sangat halus (fine tune) |
+| 👆 Klik SW | Masuk / edit / OK |
+| 👆 Klik K0 | Kembali satu langkah / batal |
+| ✋ Tahan K0 1 dtk | Langsung ke Home |
 
-1. Saat perangkat dinyalakan, ESP32-S3 otomatis mengaktifkan WiFi SoftAP bernama:
-   **`AudioDSP-xxxx`** (di mana *xxxx* adalah 4 digit unik dari MAC address modul).
-2. Hubungkan HP, tablet, atau laptop ke WiFi tersebut (tanpa password default).
-3. Buka browser dan akses alamat:
-   **`http://192.168.4.1`**
-4. Fitur Dashboard Web:
-   - **Tombol MUTE ALL Darurat** di header selalu siaga.
-   - **Meter Telemetri VU Real-Time 10 Hz**: Memantau level puncak (-60 s.d 0 dBFS), clip warning, dan gain reduction limiter.
-   - **Editor PEQ Interaktif**: Kurva respons frekuensi dihitung secara matematis dan divisualisasikan secara langsung.
-   - **Manajemen Preset**: Load, Save, dan Export/Import JSON untuk backup konfigurasi.
-   - **Sinkronisasi 2-Arah**: Setiap perubahan nilai di knob LCD langsung tercermin di web, begitu juga sebaliknya secara instan.
+> [!TIP]
+> Frekuensi naik **logaritmik** (1 klik ≈ 1/24 oktaf), jadi 20 Hz → 20 kHz cukup beberapa putaran cepat.
 
----
-
-## 5. Struktur Berkas Proyek
+### 📈 PEQ & 🔀 Crossover — 3 langkah
 
 ```
-DLMS NEW/
-├── DLMS_NEW/
-│   ├── DLMS_NEW.ino         # Main Sketch & FreeRTOS Dual-Core Task Orchestration
-│   ├── hal_pins.h           # Definisi Pin Hardware ESP32-S3
-│   ├── dsp_types.h          # Struktur Data, Konfigurasi Preset, dan Telemetri Meter
-│   ├── biquad.h             # Biquad Direct Form II Transposed & Crossover Cascades
-│   ├── i2s_duplex.h         # Header Dual I2S Driver (Master I2S0 + Slave I2S1)
-│   ├── i2s_duplex.cpp       # Implementasi Driver Duplex Audio & Soft-Mute XSMT
-│   ├── dsp_engine.h         # Header Core 1 32-Sample Float DSP Engine
-│   ├── dsp_engine.cpp       # Implementasi Matrix 2x4, PEQ, Crossover, Delay, Limiter
-│   ├── storage_manager.h    # Header NVS Flash Storage & Preset Manager
-│   ├── storage_manager.cpp  # Implementasi Preset 1..10, CRC32, Auto-Save Debounce 3s
-│   ├── rotary_encoder.h     # Header Driver EC11 Interrupt & Debounce Tombol K0
-│   ├── rotary_encoder.cpp   # Implementasi Quadrature Decoding & Multi-Button Gestures
-│   ├── tft_display.h        # Header ST7735 160x128 Full Sprite Engine
-│   ├── tft_display.cpp      # Implementasi UI Dashboard, Kurva Grafik, & Navigasi
-│   ├── web_ui.h             # Embedded Cyberpunk Dark Glassmorphism Web App HTML/CSS/JS
-│   ├── web_server_dsp.h     # Header Web Server & WiFi SoftAP
-│   └── web_server_dsp.cpp   # Implementasi REST JSON API & Captive Portal
-└── README.md                # Dokumentasi Lengkap Proyek
+PEQ        :  1) Pilih kanal  →  2) Pilih band di kurva  →  3) Edit Frekuensi / Gain / Q / Tipe / Status
+Crossover  :  1) Pilih output →  2) Pilih HPF atau LPF   →  3) Edit Status / Frekuensi / Tipe / Slope
 ```
+
+- **Tahan SW** di langkah 2 = ON/OFF atau bypass cepat
+- Status band PEQ: 🟢 **AKTIF** (mengubah suara) · 🔵 **FLAT** (ON tapi 0 dB) · 🟠 **BYPASS** · ⚪ **OFF**
+
+### 💾 Preset
+
+Menu → Preset → pilih slot → **SW** → `Muat preset` · `Simpan ke slot` · `Ganti nama` · `Batal`
+
+✏️ **Ganti nama** (maks 12 huruf): putar = ganti huruf, SW = huruf berikutnya, K0 = mundur, **tahan SW = simpan**.
+
+### 🔒 Keamanan
+
+- ⏰ **Kunci otomatis**: 10 menit tanpa aktivitas → kembali ke Home dan layar terkunci
+- 🔢 **Factory Reset**: Menu → Setup → Reset Sistem → masukkan kode PIN **`0000`** (angka dimulai dari 5, harus diputar)
 
 ---
 
-## 6. Cara Kompilasi & Upload Firmware
+## 📶 Kontrol lewat WiFi
 
-### Menggunakan Arduino IDE:
-1. Buka Arduino IDE.
-2. Buka berkas sketch: `DLMS NEW/DLMS_NEW/DLMS_NEW.ino`.
-3. Pilih board: **ESP32S3 Dev Module** (`esp32:esp32:esp32s3`).
-4. Pastikan pengaturan board:
-   - **USB CDC On Boot**: Enabled
-   - **Flash Size**: 8MB (atau sesuai modul ESP32-S3 kamu)
-   - **PSRAM**: OPI PSRAM (bila modul memiliki PSRAM) / Disabled
-5. Sambungkan modul ESP32-S3 via USB dan klik **Upload**.
+> [!NOTE]
+> **WiFi selalu MATI setiap alat dinyalakan.** Pancaran WiFi bisa terdengar sebagai bunyi *"tu-tu-tu"* di output, jadi WiFi hanya dinyalakan saat dibutuhkan dan otomatis mati lagi setelah alat dicabut / dinyalakan ulang.
 
-### Menggunakan Arduino CLI:
+1. 📟 Di LCD: **Menu → Setup → Mode WiFi → AP** (tekan SW, putar ke AP, tekan SW)
+2. 📱 Sambungkan HP / laptop ke WiFi **`DLMS-DSP-SHAWIR`** — password **`0987654321`**
+3. 🌐 Buka **http://192.168.4.1**
+
+**Isi dashboard web:**
+- 📊 Meter level 6 kanal real-time (warna sama dengan LCD)
+- 🎚️ Gain, mute, polarity, routing per kanal
+- 🔀 Crossover + tombol Quick 2-Way / 3-Way / 4-Way
+- 📈 PEQ dengan kurva respons & slider frekuensi logaritmik
+- 🛡️ Limiter & ⏱️ Delay
+- 💾 Muat / simpan / ganti nama preset
+- 🔴 Tombol **MUTE ALL** di header
+- 🔢 Factory Reset juga meminta kode PIN
+
+Tampilan web otomatis menyesuaikan layar HP (meter tetap 1 baris, tab 3×2) maupun desktop.
+
+---
+
+## ⚙️ Compile & Upload
+
+### 📚 Library
+
+| Library | Versi diuji |
+|---|---|
+| ESP32 Arduino Core | 3.3.0 |
+| Adafruit GFX Library | 1.12.6 |
+| Adafruit ST7735 and ST7789 Library | 1.11.0 |
+| ArduinoJson | 7.4.3 |
+
+### 🧰 Setting board (Arduino IDE)
+
+| Opsi | Nilai |
+|---|---|
+| Board | **ESP32S3 Dev Module** |
+| Flash Size | 4MB (atau sesuai modul) |
+| Partition Scheme | Default (ada partisi SPIFFS/LittleFS untuk preset) |
+| CPU Frequency | 240 MHz |
+| Upload Speed | 921600 |
+
+### ▶️ Langkah
+
+1. Buka `DLMS_NEW/DLMS_NEW.ino` di Arduino IDE
+2. Pilih board & port, lalu klik **Upload**
+3. Boot pertama menampilkan animasi loading oranye lalu masuk Home
+
 ```bash
-arduino-cli compile --fqbn esp32:esp32:esp32s3 "DLMS_NEW"
-arduino-cli upload -p /dev/cu.usbmodem* --fqbn esp32:esp32:esp32s3 "DLMS_NEW"
+# Atau dengan Arduino CLI
+arduino-cli compile --fqbn esp32:esp32:esp32s3 DLMS_NEW
+arduino-cli upload -p /dev/cu.usbmodem* --fqbn esp32:esp32:esp32s3 DLMS_NEW
 ```
 
 ---
-*Dikembangkan berdasarkan PRD Audio DSP Speaker Processor (ESP32-S3) — @SHAWIR.*
+
+## 🛠️ Troubleshooting
+
+| Gejala | Penyebab | Solusi |
+|---|---|---|
+| 🔇 Desis / suara putus-putus | Pin **XSMT** PCM5102 mengambang | Sambungkan XSMT ke 3.3V (jumper 3 = H) |
+| 📳 Bunyi *"tu-tu-tu"* saat diam | Pancaran **WiFi** masuk ke catu daya | Matikan WiFi (default sudah Off) · tambah kapasitor 470–1000 µF dekat ESP32 |
+| 🔁 Reboot *Guru Meditation (ipc1)* | Interrupt encoder dipasang saat I2S jalan | Sudah diperbaiki: encoder diinisialisasi sebelum I2S |
+| ⚠️ `phy_init ... failed (0x1105)` | NVS penuh oleh sisa sketch lain | Sudah otomatis: NVS dikosongkan saat boot bila penuh |
+| 🔈 Suara sangat kecil | Preset lama dari firmware sebelumnya | Factory Reset (PIN `0000`) |
+
+---
+
+## 📁 Struktur Proyek
+
+```
+📦 DLMS-SHA240-PRO
+├── 📂 DLMS_NEW/
+│   ├── 📄 DLMS_NEW.ino          Sketch utama, task FreeRTOS, urutan boot
+│   ├── 📄 hal_pins.h            Definisi pin & parameter audio
+│   ├── 📄 dsp_types.h           Struktur preset, setup & meter
+│   ├── 📄 biquad.h              Biquad DF-II-T + kaskade crossover
+│   ├── 📄 dsp_engine.*          Engine DSP (routing, PEQ, crossover, delay, limiter)
+│   ├── 📄 i2s_duplex.*          Driver I2S master (ADC + DAC1) & slave (DAC2)
+│   ├── 📄 storage_manager.*     Preset LittleFS, CRC32, simpan otomatis
+│   ├── 📄 rotary_encoder.*      Encoder EC11 & tombol K0
+│   ├── 📄 tft_display.*         Semua layar LCD & navigasi
+│   ├── 📄 web_server_dsp.*      WiFi, REST API JSON
+│   └── 📄 web_ui.h              Halaman web (HTML/CSS/JS tertanam)
+├── 📂 test_pcm1808/             Sketch diagnosa ADC PCM1808
+├── 📂 docs/images/              Gambar tampilan LCD
+└── 📄 README.md
+```
+
+---
+
+<div align="center">
+
+### 👤 Pembuat
+
+**MUSHAWIR ODEGOA**
+
+[![GitHub](https://img.shields.io/badge/GitHub-Shawir1312-181717?style=for-the-badge&logo=github)](https://github.com/Shawir1312)
+
+*DLMS SHA240 PRO — Speaker Processor 2 In / 4 Out · ESP32-S3*
+
+</div>
