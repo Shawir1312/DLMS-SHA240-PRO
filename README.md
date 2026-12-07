@@ -36,6 +36,8 @@ Crossover, PEQ, limiter, delay & routing — diatur langsung dari layar LCD dan 
 | 📶 | **Web Dashboard** | Responsif untuk HP & desktop, sinkron 2 arah dengan LCD |
 | 🔄 | **Update Firmware OTA** | Upload file `.bin` dari web lewat WiFi — tanpa bongkar box & kabel USB (wajib PIN) |
 | 🗂️ | **Backup & Restore** | Semua preset disimpan ke satu file `.json` di HP/laptop dan bisa dikembalikan kapan saja |
+| 🔇 | **Noise Gate Input** | Input ditutup halus bila di bawah −60 dBFS selama 0,5 dtk — meredam bunyi kecil dari sumber saat musik berhenti |
+| 🔕 | **Anti Auto-Mute DAC** | Dither ±65536 (24 kHz, tak terdengar) agar PCM5102 tidak bisu-sendiri lalu berbunyi "tut" |
 | ⏱️ | **Uptime di Home** | Lama alat menyala (jam:menit:detik) + nama **SHAWIR** di pojok bawah, tetap tampil saat terkunci |
 | 🔒 | **Keamanan** | Kunci layar, kunci otomatis 10 menit, Factory Reset pakai kode PIN |
 | ⚡ | **Hemat CPU** | DSP diproses per blok 32 sampel di Core 1, UI & web di Core 0 |
@@ -257,6 +259,7 @@ arduino-cli upload -p /dev/cu.usbmodem* --fqbn esp32:esp32:esp32s3 DLMS_NEW
 |---|---|---|
 | 🔇 Desis / suara putus-putus | Pin **XSMT** PCM5102 mengambang | Sambungkan XSMT ke 3.3V (jumper 3 = H) |
 | 📳 Bunyi *"tu-tu-tu"* saat diam | Pancaran **WiFi** masuk ke catu daya | Matikan WiFi (default sudah Off) · tambah kapasitor 470–1000 µF dekat ESP32 |
+| 🔉 Bunyi *"tut"* kecil saat musik berhenti | Auto-mute PCM5102 (data nol ≥21 ms) atau sumber (HP/Bluetooth) mematikan penguatnya ±1 dtk setelah pause | Sudah diatasi: dither anti auto-mute + noise gate input. Atur `INPUT_GATE_OPEN_DB` di `hal_pins.h` bila perlu |
 | 🔁 Reboot *Guru Meditation (ipc1)* | Interrupt encoder dipasang saat I2S jalan | Sudah diperbaiki: encoder diinisialisasi sebelum I2S |
 | ⚠️ `phy_init ... failed (0x1105)` | NVS penuh oleh sisa sketch lain | Sudah otomatis: NVS dikosongkan saat boot bila penuh |
 | 🔈 Suara sangat kecil | Preset lama dari firmware sebelumnya | Factory Reset (PIN `0000`) |

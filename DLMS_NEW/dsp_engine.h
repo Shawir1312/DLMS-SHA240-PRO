@@ -108,6 +108,12 @@ private:
     float _limiterGainReductionDb[4];
     float _limiterMinGr[4];            // Minimum linear gain reduction per decimated block
     uint16_t _meterDecimateCounter;    // Counter decimation VU meter dB conversion
+    float _accInPeak[2];               // puncak tertinggi selama jendela meter (semua blok, bukan 1 dari 32)
+    float _accOutPeak[4];
+
+    // Noise gate input
+    float _gateGain[2];
+    uint32_t _gateHoldBlocks[2];
 
     // Polarity crossfade
     float _polarityGain[4];

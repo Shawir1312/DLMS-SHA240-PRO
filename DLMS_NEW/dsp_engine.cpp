@@ -65,6 +65,8 @@ DspEngine::DspEngine()
         _limiterMinGr[i] = 1.0f;
     }
     _meterDecimateCounter = 0;
+    for (int i = 0; i < 2; i++) { _accInPeak[i] = 0.0f; _gateGain[i] = 0.0f; _gateHoldBlocks[i] = 0; }
+    for (int i = 0; i < 4; i++) _accOutPeak[i] = 0.0f;
     _configVersion = 1;
 }
 
@@ -667,6 +669,28 @@ void DspEngine::processBlock(const int32_t* in_pcm, int32_t* out1_pcm, int32_t* 
         }
         in_peak[c] = pk;
         in_sq_sum[c] = sq;
+        if (pk > _accInPeak[c]) _accInPeak[c] = pk;
+
+#if INPUT_GATE_ENABLE
+        // Noise gate (setelah meter, jadi meter tetap menampilkan input asli)
+        {
+            static const float openLin = powf(10.0f, INPUT_GATE_OPEN_DB / 20.0f);
+            const uint32_t holdBlocks = (uint32_t)((float)INPUT_GATE_HOLD_MS * 0.001f * (float)_sampleRate / (float)AUDIO_BLOCK_FRAMES);
+            const float attackK  = 1.0f / ((float)INPUT_GATE_ATTACK_MS * 0.001f * (float)_sampleRate);
+            const float releaseK = 1.0f / ((float)INPUT_GATE_RELEASE_MS * 0.001f * (float)_sampleRate);
+            if (pk > openLin) _gateHoldBlocks[c] = holdBlocks;
+            else if (_gateHoldBlocks[c] > 0) _gateHoldBlocks[c]--;
+            const float gt = (_gateHoldBlocks[c] > 0) ? 1.0f : 0.0f;
+            float gg = _gateGain[c];
+            const float gk = (gt > gg) ? attackK : releaseK;
+            for (int i = 0; i < n; i++) {
+                gg += (gt - gg) * gk;
+                x[i] *= gg;
+            }
+            if (gg < 1e-6f) gg = 0.0f; // hindari angka denormal
+            _gateGain[c] = gg;
+        }
+#endif
     }
 
     // 2. Test Tone Generator (bila aktif)
@@ -815,6 +839,7 @@ void DspEngine::processBlock(const int32_t* in_pcm, int32_t* out1_pcm, int32_t* 
         _limiterEnvelope[ch] = env;
         _limiterMinGr[ch] = minGr;
         out_peak[ch] = pk;
+        if (pk > _accOutPeak[ch]) _accOutPeak[ch] = pk;
         out_sq_sum[ch] = sq;
     }
 
@@ -825,31 +850,37 @@ void DspEngine::processBlock(const int32_t* in_pcm, int32_t* out1_pcm, int32_t* 
         float inv_frames = 1.0f / (float)frame_count;
 
         for (int i = 0; i < 2; i++) {
-            float peak_db = (in_peak[i] > 1e-4f) ? (20.0f * log10f(in_peak[i])) : -60.0f;
+            float pkLin = _accInPeak[i];
+            _accInPeak[i] = 0.0f;
+            float peak_db = (pkLin > 1e-4f) ? (20.0f * log10f(pkLin)) : -60.0f;
             float rms_db  = (in_sq_sum[i] > 1e-8f) ? (10.0f * log10f(in_sq_sum[i] * inv_frames)) : -60.0f;
             if (peak_db > 0.0f) peak_db = 0.0f;
             if (rms_db > 0.0f)  rms_db = 0.0f;
 
-            // Low-pass filter meter decay
-            _meters.in_peak_db[i] = _meters.in_peak_db[i] * 0.7f + peak_db * 0.3f;
+            // Naik instan (bunyi singkat terlihat), turun halus
+            if (peak_db > _meters.in_peak_db[i]) _meters.in_peak_db[i] = peak_db;
+            else _meters.in_peak_db[i] = _meters.in_peak_db[i] * 0.7f + peak_db * 0.3f;
             _meters.in_rms_db[i]  = _meters.in_rms_db[i] * 0.7f + rms_db * 0.3f;
-            if (in_peak[i] >= 0.999f) _meters.in_clip[i] = true;
+            if (pkLin >= 0.999f) _meters.in_clip[i] = true;
         }
 
         for (int i = 0; i < 4; i++) {
-            float peak_db = (out_peak[i] > 1e-4f) ? (20.0f * log10f(out_peak[i])) : -60.0f;
+            float pkLin = _accOutPeak[i];
+            _accOutPeak[i] = 0.0f;
+            float peak_db = (pkLin > 1e-4f) ? (20.0f * log10f(pkLin)) : -60.0f;
             float rms_db  = (out_sq_sum[i] > 1e-8f) ? (10.0f * log10f(out_sq_sum[i] * inv_frames)) : -60.0f;
             if (peak_db > 0.0f) peak_db = 0.0f;
             if (rms_db > 0.0f)  rms_db = 0.0f;
 
-            _meters.out_peak_db[i] = _meters.out_peak_db[i] * 0.7f + peak_db * 0.3f;
+            if (peak_db > _meters.out_peak_db[i]) _meters.out_peak_db[i] = peak_db;
+            else _meters.out_peak_db[i] = _meters.out_peak_db[i] * 0.7f + peak_db * 0.3f;
             _meters.out_rms_db[i]  = _meters.out_rms_db[i] * 0.7f + rms_db * 0.3f;
 
             float gr_db = (_limiterMinGr[i] < 0.999f) ? (20.0f * log10f(_limiterMinGr[i])) : 0.0f;
             _limiterMinGr[i] = 1.0f; // Reset untuk blok berikutnya
             _meters.limiter_gr_db[i] = gr_db;
             _meters.limiter_active[i] = (gr_db < -0.2f);
-            if (out_peak[i] >= 0.999f) _meters.out_clip[i] = true;
+            if (pkLin >= 0.999f) _meters.out_clip[i] = true;
         }
     }
 

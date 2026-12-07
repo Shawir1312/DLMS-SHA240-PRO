@@ -72,5 +72,13 @@
 // cukup besar agar terbaca bukan-nol oleh detektor, dan berupa nada 24 kHz yang dibuang filter internal DAC.
 #define DAC_ANTI_MUTE_DITHER 65536
 
+// Noise gate input: bila input lebih pelan dari ambang selama HOLD, input ditutup halus.
+// Meredam bunyi kecil dari sumber musik (HP / Bluetooth) yang muncul ~1 detik setelah musik berhenti.
+#define INPUT_GATE_ENABLE      1        // 0 = matikan gate
+#define INPUT_GATE_OPEN_DB     -60.0f   // buka bila puncak input di atas ini (dBFS)
+#define INPUT_GATE_HOLD_MS     500      // tetap terbuka selama ini setelah sinyal terakhir
+#define INPUT_GATE_RELEASE_MS  150      // waktu menutup (fade-out)
+#define INPUT_GATE_ATTACK_MS   1        // waktu membuka (fade-in)
+
 // 5. Konfigurasi Serial Debug
 #define SERIAL_DEBUG_BAUD 115200
