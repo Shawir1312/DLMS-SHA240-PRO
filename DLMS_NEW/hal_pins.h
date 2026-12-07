@@ -66,5 +66,10 @@
 #define AUDIO_MAX_DELAY_MS 100.0f // 100 ms delay maksimum
 #define AUDIO_MAX_DELAY_SAMP 4800 // 4800 sampel delay buffer (~100 ms @ 48kHz)
 
+// Dither anti auto-mute PCM5102: DAC mematikan output sendiri bila menerima data NOL terus-menerus,
+// lalu menyala lagi dengan bunyi "tut". Tambahkan +-256 bergantian (1 LSB 24-bit, ~-144 dBFS, tak terdengar)
+// agar data tidak pernah nol murni.
+#define DAC_ANTI_MUTE_DITHER 256
+
 // 5. Konfigurasi Serial Debug
 #define SERIAL_DEBUG_BAUD 115200
