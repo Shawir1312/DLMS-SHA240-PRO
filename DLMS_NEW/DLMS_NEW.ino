@@ -253,9 +253,9 @@ void loop() {
     for (int c = 0; c < 2; c++) if (d.inPkDb[c] > mx) mx = d.inPkDb[c];
     for (int o = 0; o < 4; o++) if (d.outPkDb[o] > mx) mx = d.outPkDb[o];
     if (mx > -90.0f) {
-        Serial.printf("[DIAG] t=%7lu ms | IN A pk %6.1f dc %6.1f gate %.2f | IN B pk %6.1f dc %6.1f gate %.2f | OUT1 %6.1f OUT2 %6.1f OUT3 %6.1f OUT4 %6.1f\n",
+        Serial.printf("[DIAG] t=%7lu ms | IN A pk %6.1f dc %6.1f | IN B pk %6.1f dc %6.1f | OUT1 %6.1f OUT2 %6.1f OUT3 %6.1f OUT4 %6.1f\n",
                       (unsigned long)millis(),
-                      d.inPkDb[0], d.inDcDb[0], d.gate[0], d.inPkDb[1], d.inDcDb[1], d.gate[1],
+                      d.inPkDb[0], d.inDcDb[0], d.inPkDb[1], d.inDcDb[1],
                       d.outPkDb[0], d.outPkDb[1], d.outPkDb[2], d.outPkDb[3]);
     }
 #endif

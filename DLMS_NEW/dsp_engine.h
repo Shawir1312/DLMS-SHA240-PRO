@@ -60,7 +60,7 @@ public:
     VuMeterData getMeterData();
 
     // Diagnosa: nilai terbesar sejak pemanggilan terakhir (dB), lalu direset
-    struct Diag { float inPkDb[2]; float inDcDb[2]; float gate[2]; float outPkDb[4]; };
+    struct Diag { float inPkDb[2]; float inDcDb[2]; float outPkDb[4]; };
     Diag takeDiag();
 
     // Nilai mentah ADC terakhir (untuk diagnosa koneksi bus I2S)
@@ -115,10 +115,6 @@ private:
     float _accInPeak[2];               // puncak tertinggi selama jendela meter (semua blok, bukan 1 dari 32)
     float _accOutPeak[4];
 
-    // Noise gate input
-    float _gateGain[2];
-    uint32_t _gateHoldBlocks[2];
-    uint32_t _gateSustainBlocks[2];   // berapa blok berturut-turut sinyal di atas ambang
 
     // Akumulator diagnosa
     float _dInPk[2];

@@ -72,20 +72,9 @@
 // cukup besar agar terbaca bukan-nol oleh detektor, dan berupa nada 24 kHz yang dibuang filter internal DAC.
 #define DAC_ANTI_MUTE_DITHER 65536
 
-// Noise gate input: bila input lebih pelan dari ambang selama HOLD, input ditutup halus.
-// Meredam bunyi kecil dari sumber musik (HP / Bluetooth) yang muncul ~1 detik setelah musik berhenti.
-#define INPUT_GATE_ENABLE      1        // 0 = matikan gate
-#define INPUT_GATE_OPEN_DB     -60.0f   // sinyal di atas ini dianggap "ada musik" (dBFS)
-#define INPUT_GATE_SUSTAIN_MS  40       // gate tertutup hanya terbuka bila sinyal bertahan selama ini...
-#define INPUT_GATE_INSTANT_DB  -35.0f   // ...atau langsung terbuka bila sinyal sekeras ini (dBFS)
-                                        // -> bunyi "tut" pendek & pelan dari sumber tidak bisa membuka gate
-#define INPUT_GATE_HOLD_MS     500      // tetap terbuka selama ini setelah sinyal terakhir
-#define INPUT_GATE_RELEASE_MS  150      // waktu menutup (fade-out)
-#define INPUT_GATE_ATTACK_MS   1        // waktu membuka (fade-in)
-
-// Diagnosa audio ke Serial Monitor (115200): tiap 100 ms cetak level input (sebelum gate), DC offset,
-// posisi gate, dan level 4 output — hanya saat ada sinyal di atas -90 dBFS. 0 = matikan.
-#define DLMS_AUDIO_DIAG        1
+// Diagnosa audio ke Serial Monitor (115200): tiap 100 ms cetak level input, DC offset input,
+// dan level 4 output — hanya saat ada sinyal di atas -90 dBFS. 1 = nyalakan, 0 = matikan.
+#define DLMS_AUDIO_DIAG        0
 
 // 5. Konfigurasi Serial Debug
 #define SERIAL_DEBUG_BAUD 115200
