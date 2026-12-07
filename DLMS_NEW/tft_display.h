@@ -92,7 +92,12 @@ private:
     int8_t _routingEditCol;     // 0=Source, 1=Gain, 2=Mute
     int8_t _presetSlotSel;      // 1..10
     bool _presetActionActive;   // true saat dialog modal Load/Simpan aktif
-    int8_t _presetActionChoice; // 0=Muat, 1=Simpan, 2=Ganti nama, 3=Batal
+    int8_t _presetActionChoice; // 0=Muat, 1=Simpan, 2=Ganti nama, 3=Salin, 4=Batal
+    // Dialog salin preset
+    bool _copyActive;
+    int8_t _copyTarget;
+    // Indikator CLIP bertahan (6 kanal: In A, In B, Out 1..4)
+    uint32_t _clipUntil[6];
     // Editor nama preset (maks 12 huruf)
     bool _renameActive;
     char _renameBuf[13];

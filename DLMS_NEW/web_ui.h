@@ -416,16 +416,27 @@ function postThrottled(key, endpoint, payloadFn, delayMs = 60) {
 }
 
 // Semua POST lewat sini: hitung request yang sedang jalan & catat versi config dari server
-function postJson(endpoint, payload) {
+// Password web disimpan selama tab terbuka; dikirim di header X-Auth
+function webPass() { return sessionStorage.getItem('dlmsPass') || ''; }
+function postJson(endpoint, payload, retried) {
   pendingPosts++;
   lastPostTime = Date.now();
+  const sent = webPass();
   return fetch(endpoint, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', 'X-Auth': sent },
     body: JSON.stringify(payload)
   })
-  .then(r => r.json())
-  .then(res => {
+  .then(r => r.json().then(res => ({ code: r.status, res })))
+  .then(({ code, res }) => {
+    if (code === 401 && !retried) {
+      if (webPass() !== sent) return postJson(endpoint, payload, true); // password baru saja diisi
+      const p = prompt('Masukkan password web:');
+      if (p !== null) { sessionStorage.setItem('dlmsPass', p); return postJson(endpoint, payload, true); }
+      return res;
+    }
+    if (code === 401) { sessionStorage.removeItem('dlmsPass'); showToast('Password web salah'); return res; }
+    if (code === 403 && res && res.code === 'readonly') { showToast('Mode Lihat saja: ubah setting dari LCD'); return res; }
     if (res && res.ver !== undefined) lastConfigVer = res.ver; // perubahan dari web sendiri: tidak perlu reload
     // Mode Pair: server ikut mengubah kanal pasangan -> sinkronkan sekali setelah selesai edit
     if (currentConfig && currentConfig.setup.out_mode === 0) scheduleQuietSync();
@@ -1104,6 +1115,7 @@ function renderPresets() {
               ${!p.is_factory ? `
                 <button class="btn-act" onclick="savePresetSlot(${p.slot})">SIMPAN</button>
                 <button class="btn-act" onclick="renamePresetSlot(${p.slot})">GANTI NAMA</button>
+                <button class="btn-act" onclick="copyPresetSlot(${p.slot})">SALIN</button>
               ` : ''}
             </div>
           </div>
@@ -1157,7 +1169,8 @@ function renamePresetSlot(s) {
 /* BACKUP & RESTORE PRESET */
 function downloadBackup() {
   showToast('Menyiapkan backup...');
-  fetch('/api/backup')
+  postJson('/api/auth', {})
+    .then(a => { if (!a || a.status !== 'ok') throw new Error('auth'); return fetch('/api/backup', { headers: { 'X-Auth': webPass() } }); })
     .then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); })
     .then(blob => {
       const a = document.createElement('a');
@@ -1210,6 +1223,7 @@ function startOta() {
   fd.append('firmware', f, f.name);
   const xhr = new XMLHttpRequest();
   xhr.open('POST', '/api/ota?pin=' + encodeURIComponent(pin));
+  xhr.setRequestHeader('X-Auth', webPass());
   btn.disabled = true;
   st.style.color = 'var(--muted)';
   xhr.upload.onprogress = e => {
@@ -1240,6 +1254,18 @@ function startOta() {
   };
   st.textContent = 'Mengirim 0%...';
   xhr.send(fd);
+}
+
+function copyPresetSlot(s) {
+  const t = prompt(`Salin Slot ${s} ke slot nomor berapa? (1-10)`);
+  if (t === null) return;
+  const dst = parseInt(t, 10);
+  if (!(dst >= 1 && dst <= 10) || dst === s) { showToast('Nomor slot tidak valid'); return; }
+  if (!confirm(`Isi Slot ${dst} akan ditimpa dengan Slot ${s}. Lanjutkan?`)) return;
+  sendPost('/api/preset/copy', { src: s, dst: dst }, res => {
+    if (res.status === 'ok') { showToast(`Slot ${s} disalin ke Slot ${dst}`); renderPresets(); }
+    else showToast(res.msg || 'Gagal menyalin');
+  });
 }
 
 function confirmFactoryReset() {

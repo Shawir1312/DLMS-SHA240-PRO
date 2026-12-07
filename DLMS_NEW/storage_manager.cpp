@@ -410,14 +410,12 @@ bool StorageManager::writeSlotKeepCurrent(uint8_t slot, const DspPreset& preset)
 
 bool StorageManager::copyPreset(uint8_t src_slot, uint8_t dst_slot) {
     if (dst_slot == FACTORY_SLOT || dst_slot > MAX_USER_PRESETS || src_slot > MAX_USER_PRESETS) return false;
-    if (!loadPreset(src_slot, s_tempPreset)) return false;
-
-    snprintf(s_tempPreset.name, sizeof(s_tempPreset.name), "Copy-%u", src_slot);
-    if (dst_slot < TOTAL_SLOTS) {
-        strncpy(_slotNames[dst_slot], s_tempPreset.name, sizeof(_slotNames[dst_slot]) - 1);
-        _slotNames[dst_slot][sizeof(_slotNames[dst_slot]) - 1] = '\0';
-    }
-    return savePreset(dst_slot, s_tempPreset);
+    if (src_slot == dst_slot) return false;
+    // Slot aktif: salin setting yang sedang berjalan (bisa lebih baru dari isi flash)
+    if (src_slot == _currentSlot) s_tempPreset = dspEngine.getConfig();
+    else if (!loadPreset(src_slot, s_tempPreset)) return false;
+    // Nama ikut nama sumber; slot aktif tidak berpindah ke slot tujuan
+    return writeSlotKeepCurrent(dst_slot, s_tempPreset);
 }
 
 bool StorageManager::deletePreset(uint8_t slot) {

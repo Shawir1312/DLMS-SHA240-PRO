@@ -157,6 +157,8 @@ TftDisplay::TftDisplay()
       _presetActionActive(false),
       _presetActionChoice(0),
       _renameActive(false),
+      _copyActive(false),
+      _copyTarget(1),
       _renamePos(0),
       _resetConfirmActive(false),
       _resetConfirmTime(0),
@@ -173,6 +175,7 @@ TftDisplay::TftDisplay()
     _toastMsg[0] = '\0';
     for (int i = 0; i < 4; i++) _pinDigits[i] = 5;
     memset(_renameBuf, 0, sizeof(_renameBuf));
+    for (int i = 0; i < 6; i++) _clipUntil[i] = 0;
     for (int i = 0; i < 6; i++) {
         _peakHoldDb[i] = -60.0f;
         _peakHoldTime[i] = 0;
@@ -1337,19 +1340,54 @@ void TftDisplay::renderPresetScreen() {
         canvas.setTextColor(COLOR_WHITE);
         canvas.setCursor(80 - (int16_t)strlen(title) * 3, 21);
         canvas.print(title);
-        const char* acts[4] = {"Muat preset", "Simpan ke slot", "Ganti nama", "Batal"};
-        const uint16_t ac[4] = {COLOR_CYAN, COLOR_METER_GRN, COLOR_ORANGE, COLOR_GRAY};
-        for (int i = 0; i < 4; i++) {
-            int16_t y = 32 + i * 20;
+        const char* acts[5] = {"Muat preset", "Simpan ke slot", "Ganti nama", "Salin ke slot", "Batal"};
+        const uint16_t ac[5] = {COLOR_CYAN, COLOR_METER_GRN, COLOR_ORANGE, COLOR_CH_INB, COLOR_GRAY};
+        for (int i = 0; i < 5; i++) {
+            int16_t y = 31 + i * 16;
             bool sel = (_presetActionChoice == i);
-            canvas.fillRoundRect(12, y, 136, 17, 4, sel ? blend565(ac[i], COLOR_BG, 70) : COLOR_CARD_BG);
-            canvas.drawRoundRect(12, y, 136, 17, 4, sel ? ac[i] : COLOR_CARD_BORDER);
-            canvas.fillRoundRect(15, y + 4, 3, 9, 1, ac[i]);
+            canvas.fillRoundRect(12, y, 136, 14, 4, sel ? blend565(ac[i], COLOR_BG, 70) : COLOR_CARD_BG);
+            canvas.drawRoundRect(12, y, 136, 14, 4, sel ? ac[i] : COLOR_CARD_BORDER);
+            canvas.fillRoundRect(15, y + 3, 3, 8, 1, ac[i]);
             canvas.setTextColor(sel ? COLOR_WHITE : ac[i]);
-            canvas.setCursor(22, y + 5);
+            canvas.setCursor(22, y + 3);
             canvas.print(acts[i]);
         }
         renderFooterBar("O:Pilih", "SW:OK", "K0:Batal");
+        return;
+    }
+
+    // Dialog salin preset: pilih slot tujuan
+    if (_copyActive) {
+        char src[16], dst[16], buf[24];
+        storageManager.getSlotName(_presetSlotSel, src, sizeof(src));
+        storageManager.getSlotName(_copyTarget, dst, sizeof(dst));
+        src[12] = '\0';
+        dst[12] = '\0';
+        canvas.fillRoundRect(6, 18, 148, 94, 6, COLOR_BG);
+        canvas.drawRoundRect(6, 18, 148, 94, 6, COLOR_CH_INB);
+        canvas.setTextColor(COLOR_WHITE);
+        snprintf(buf, sizeof(buf), "Salin Slot %02d", _presetSlotSel);
+        canvas.setCursor(80 - (int16_t)strlen(buf) * 3, 23);
+        canvas.print(buf);
+        canvas.setTextColor(COLOR_GRAY);
+        canvas.setCursor(80 - (int16_t)strlen(src) * 3, 34);
+        canvas.print(src);
+        canvas.setTextColor(COLOR_CH_INB);
+        canvas.setCursor(80 - 8 * 3, 46);
+        canvas.print("ke slot:");
+        canvas.setTextSize(2);
+        canvas.setTextColor(COLOR_ORANGE);
+        snprintf(buf, sizeof(buf), "< %02d >", _copyTarget);
+        canvas.setCursor(80 - (int16_t)strlen(buf) * 6, 58);
+        canvas.print(buf);
+        canvas.setTextSize(1);
+        canvas.setTextColor(COLOR_WHITE);
+        canvas.setCursor(80 - (int16_t)strlen(dst) * 3, 78);
+        canvas.print(dst);
+        canvas.setTextColor(COLOR_MUTE_BADGE);
+        canvas.setCursor(80 - 22 * 3, 94);
+        canvas.print("Isi slot tujuan ditimpa");
+        renderFooterBar("O:Slot", "SW:Salin", "K0:Batal");
         return;
     }
 
@@ -1796,6 +1834,7 @@ void TftDisplay::handleNavigation(int16_t delta, ButtonEvent swEv, ButtonEvent k
         _pinActive = false;
         _presetActionActive = false;
         _renameActive = false;
+        _copyActive = false;
         _resetConfirmActive = false;
         setScreen(SCREEN_HOME);
         _screenLocked = true;
@@ -2355,11 +2394,41 @@ void TftDisplay::handleNavigation(int16_t delta, ButtonEvent swEv, ButtonEvent k
                 }
                 break;
             }
+            if (_copyActive) {
+                // Pilih slot tujuan: Putar = slot, SW = salin, K0 = batal
+                if (delta != 0) {
+                    int t = _copyTarget;
+                    int steps = (delta > 0) ? delta : -delta;
+                    int dir = (delta > 0) ? 1 : -1;
+                    for (int k = 0; k < steps; k++) {
+                        t += dir;
+                        if (t > 10) t = 1;
+                        if (t < 1) t = 10;
+                        if (t == _presetSlotSel) {            // lewati slot sumber
+                            t += dir;
+                            if (t > 10) t = 1;
+                            if (t < 1) t = 10;
+                        }
+                    }
+                    _copyTarget = (int8_t)t;
+                }
+                if (swEv == BTN_CLICK) {
+                    bool ok = storageManager.copyPreset(_presetSlotSel, _copyTarget);
+                    char msg[24];
+                    if (ok) snprintf(msg, sizeof(msg), "Disalin ke Slot %02d", _copyTarget);
+                    else snprintf(msg, sizeof(msg), "Gagal menyalin!");
+                    showToast(msg, 1500);
+                    _copyActive = false;
+                } else if (k0Ev == BTN_CLICK) {
+                    _copyActive = false;
+                }
+                break;
+            }
             if (_presetActionActive) {
                 if (delta != 0) {
                     _presetActionChoice += delta;
                     if (_presetActionChoice < 0) _presetActionChoice = 0;
-                    if (_presetActionChoice > 3) _presetActionChoice = 3;
+                    if (_presetActionChoice > 4) _presetActionChoice = 4;
                 }
                 if (swEv == BTN_CLICK) {
                     if (_presetActionChoice == 0) {
@@ -2394,6 +2463,11 @@ void TftDisplay::handleNavigation(int16_t delta, ButtonEvent swEv, ButtonEvent k
                         strncpy(_renameBuf, cur, 12);
                         _renamePos = 0;
                         _renameActive = true;
+                        _presetActionActive = false;
+                    } else if (_presetActionChoice == 3) {
+                        // 4. Salin ke slot lain
+                        _copyTarget = (int8_t)((_presetSlotSel % 10) + 1);
+                        _copyActive = true;
                         _presetActionActive = false;
                     } else {
                         _presetActionActive = false;

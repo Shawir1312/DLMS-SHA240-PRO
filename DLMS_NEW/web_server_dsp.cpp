@@ -15,6 +15,28 @@ static WebServer server(80);
 static DNSServer dnsServer;
 static const byte DNS_PORT = 53;
 
+// Waktu terakhir halaman web dipakai (diperbarui oleh request halaman / meter / config)
+static volatile uint32_t s_lastWebUse = 0;
+static inline void touchWebUse() { s_lastWebUse = millis(); }
+
+// Izin mengubah dari web:
+//  - Akses web "Lihat saja" (atur dari LCD Setup) -> semua perubahan ditolak (403)
+//  - Selain itu wajib header X-Auth = password web (default admin123) -> salah = 401
+static const char* webWriteDenied() {
+    const SetupConfig& su = dspEngine.getConfig().setup;
+    if (su.web_access != 0) return "readonly";
+    if (server.header("X-Auth") != String(su.web_password)) return "auth";
+    return nullptr;
+}
+static bool canWrite() {
+    touchWebUse();
+    const char* why = webWriteDenied();
+    if (!why) return true;
+    if (why[0] == 'r') server.send(403, "application/json", "{\"status\":\"error\",\"code\":\"readonly\",\"msg\":\"Mode Lihat saja: ubah setting dari LCD\"}");
+    else server.send(401, "application/json", "{\"status\":\"error\",\"code\":\"auth\",\"msg\":\"Password web salah\"}");
+    return false;
+}
+
 // Balasan OK + versi config terbaru: web tahu perubahan ini miliknya sendiri (tidak perlu reload penuh)
 static void sendOk() {
     char buf[48];
@@ -61,6 +83,18 @@ bool WebServerDsp::begin() {
 void WebServerDsp::loop() {
     if (!_isRunning) return;
     if (_wifiMode == DSP_WIFI_OFF) return;
+
+#if WIFI_IDLE_OFF_MIN > 0
+    // WiFi mati otomatis bila web tidak dipakai (halaman yang terbuka terus mengambil meter = tetap dipakai)
+    if (millis() - s_lastWebUse > (uint32_t)WIFI_IDLE_OFF_MIN * 60000UL) {
+        Serial.printf("[WiFi] Tidak dipakai %d menit -> WiFi dimatikan\n", WIFI_IDLE_OFF_MIN);
+        setWifiMode(DSP_WIFI_OFF);
+        SetupConfig su = dspEngine.getConfig().setup;
+        su.wifi_mode = DSP_WIFI_OFF;
+        dspEngine.setSetup(su);
+        return;
+    }
+#endif
 
     if (_wifiMode == DSP_WIFI_AP && _isApMode) {
         dnsServer.processNextRequest();
@@ -118,6 +152,7 @@ void WebServerDsp::setWifiMode(uint8_t mode) {
             Serial.println("[WiFi] Mode Station aktif (SSID belum diset)");
         }
         server.begin();
+        touchWebUse(); // hitung waktu tidak dipakai mulai dari WiFi menyala
         _isRunning = true;
     } else { // DSP_WIFI_AP (mode == 1)
         WiFi.disconnect(true);
@@ -136,19 +171,31 @@ void WebServerDsp::setWifiMode(uint8_t mode) {
 
         _wifiMode = DSP_WIFI_AP;
         _isApMode = true;
+        touchWebUse(); // hitung waktu tidak dipakai mulai dari WiFi menyala
         _isRunning = true;
         Serial.printf("[WiFi] Mode SoftAP Aktif: SSID=\"%s\", Pass=\"%s\", IP=http://192.168.4.1\n", _apSsid.c_str(), _apPass.c_str());
     }
 }
 
 void WebServerDsp::setupRoutes() {
+    static const char* hdrKeys[] = {"X-Auth"};
+    server.collectHeaders(hdrKeys, 1);
+
+    // Cek password tanpa mengubah apa pun (dipakai web sebelum backup / OTA)
+    server.on("/api/auth", HTTP_POST, []() {
+        if (!canWrite()) return;
+        sendOk();
+    });
+
     // 1. Halaman Utama Web UI
     server.on("/", HTTP_GET, []() {
+        touchWebUse();
         server.send_P(200, "text/html", INDEX_HTML);
     });
 
     // 2. High-speed Real-time VU Meter Telemetry API (10 Hz)
     server.on("/api/meter", HTTP_GET, []() {
+        touchWebUse();
         JsonDocument doc;
         VuMeterData m = dspEngine.getMeterData();
 
@@ -177,6 +224,7 @@ void WebServerDsp::setupRoutes() {
 
     // 3. Ambil Full Konfigurasi DspPreset
     server.on("/api/config", HTTP_GET, []() {
+        touchWebUse();
         JsonDocument doc;
         const DspPreset& cfg = dspEngine.getConfig();
 
@@ -264,6 +312,7 @@ void WebServerDsp::setupRoutes() {
 
     // 4. Update Master Mute
     server.on("/api/master_mute", HTTP_POST, []() {
+        if (!canWrite()) return;
         if (!server.hasArg("plain")) { server.send(400, "text/plain", "Missing body"); return; }
         JsonDocument doc;
         deserializeJson(doc, server.arg("plain"));
@@ -275,6 +324,7 @@ void WebServerDsp::setupRoutes() {
 
     // 5. Update Channel (In A/B & Out 1..4: Gain, Mute, Polarity, Routing, Name)
     server.on("/api/channel", HTTP_POST, []() {
+        if (!canWrite()) return;
         if (!server.hasArg("plain")) { server.send(400, "text/plain", "Missing body"); return; }
         JsonDocument doc;
         deserializeJson(doc, server.arg("plain"));
@@ -296,6 +346,7 @@ void WebServerDsp::setupRoutes() {
 
     // 6. Update Output Mode (Mode 1: Stereo Pair 1-2 & 3-4 Linked vs Mode 2: 4-Way Individual)
     server.on("/api/mode", HTTP_POST, []() {
+        if (!canWrite()) return;
         if (!server.hasArg("plain")) { server.send(400, "text/plain", "Missing body"); return; }
         JsonDocument doc;
         deserializeJson(doc, server.arg("plain"));
@@ -307,6 +358,7 @@ void WebServerDsp::setupRoutes() {
 
     // 7. Update PEQ Band (Input 0..1 atau Output 0..3)
     server.on("/api/peq", HTTP_POST, []() {
+        if (!canWrite()) return;
         if (!server.hasArg("plain")) { server.send(400, "text/plain", "Missing body"); return; }
         JsonDocument doc;
         deserializeJson(doc, server.arg("plain"));
@@ -332,6 +384,7 @@ void WebServerDsp::setupRoutes() {
 
     // 8. Update Crossover HPF / LPF (Lengkap On/Off, Freq, Tipe, Slope)
     server.on("/api/xover", HTTP_POST, []() {
+        if (!canWrite()) return;
         if (!server.hasArg("plain")) { server.send(400, "text/plain", "Missing body"); return; }
         JsonDocument doc;
         deserializeJson(doc, server.arg("plain"));
@@ -355,6 +408,7 @@ void WebServerDsp::setupRoutes() {
 
     // 9. Quick Crossover (2-Way, 3-Way, 4-Way)
     server.on("/api/quick_xover", HTTP_POST, []() {
+        if (!canWrite()) return;
         if (!server.hasArg("plain")) { server.send(400, "text/plain", "Missing body"); return; }
         JsonDocument doc;
         deserializeJson(doc, server.arg("plain"));
@@ -369,6 +423,7 @@ void WebServerDsp::setupRoutes() {
 
     // 10. Update Limiter (Lengkap On/Off, Threshold, Attack, Release)
     server.on("/api/limiter", HTTP_POST, []() {
+        if (!canWrite()) return;
         if (!server.hasArg("plain")) { server.send(400, "text/plain", "Missing body"); return; }
         JsonDocument doc;
         deserializeJson(doc, server.arg("plain"));
@@ -384,6 +439,7 @@ void WebServerDsp::setupRoutes() {
 
     // 11. Update Delay (Lengkap ms, unit, suhu udara)
     server.on("/api/delay", HTTP_POST, []() {
+        if (!canWrite()) return;
         if (!server.hasArg("plain")) { server.send(400, "text/plain", "Missing body"); return; }
         JsonDocument doc;
         deserializeJson(doc, server.arg("plain"));
@@ -417,6 +473,7 @@ void WebServerDsp::setupRoutes() {
 
     // 13. Preset Load & Save & Rename
     server.on("/api/preset/load", HTTP_POST, []() {
+        if (!canWrite()) return;
         if (!server.hasArg("plain")) { server.send(400, "text/plain", "Missing body"); return; }
         JsonDocument doc;
         deserializeJson(doc, server.arg("plain"));
@@ -439,6 +496,7 @@ void WebServerDsp::setupRoutes() {
     });
 
     server.on("/api/preset/save", HTTP_POST, []() {
+        if (!canWrite()) return;
         if (!server.hasArg("plain")) { server.send(400, "text/plain", "Missing body"); return; }
         JsonDocument doc;
         deserializeJson(doc, server.arg("plain"));
@@ -456,6 +514,7 @@ void WebServerDsp::setupRoutes() {
     });
 
     server.on("/api/preset/rename", HTTP_POST, []() {
+        if (!canWrite()) return;
         if (!server.hasArg("plain")) { server.send(400, "text/plain", "Missing body"); return; }
         JsonDocument doc;
         deserializeJson(doc, server.arg("plain"));
@@ -472,8 +531,25 @@ void WebServerDsp::setupRoutes() {
         }
     });
 
+    // 13b. Salin preset ke slot lain (slot tujuan ditimpa, slot aktif tidak berubah)
+    server.on("/api/preset/copy", HTTP_POST, []() {
+        if (!canWrite()) return;
+        if (!server.hasArg("plain")) { server.send(400, "text/plain", "Missing body"); return; }
+        JsonDocument doc;
+        deserializeJson(doc, server.arg("plain"));
+        int src = doc["src"] | -1;
+        int dst = doc["dst"] | -1;
+        if (src < 0 || src > StorageManager::MAX_USER_PRESETS || dst < 1 || dst > StorageManager::MAX_USER_PRESETS || src == dst) {
+            server.send(400, "application/json", "{\"status\":\"error\",\"msg\":\"Nomor slot tidak valid\"}");
+            return;
+        }
+        if (storageManager.copyPreset((uint8_t)src, (uint8_t)dst)) sendOk();
+        else server.send(500, "application/json", "{\"status\":\"error\",\"msg\":\"Gagal menyalin preset\"}");
+    });
+
     // 14. Setup & WiFi Remote Configuration
     server.on("/api/setup", HTTP_POST, []() {
+        if (!canWrite()) return;
         if (!server.hasArg("plain")) { server.send(400, "text/plain", "Missing body"); return; }
         JsonDocument doc;
         deserializeJson(doc, server.arg("plain"));
@@ -513,6 +589,7 @@ void WebServerDsp::setupRoutes() {
     // 15a. BACKUP semua preset (slot 1..10) -> file JSON
     //      Isi tiap slot = struct DspPreset mentah (base64) + CRC32 bawaan, jadi restore bisa memvalidasi
     server.on("/api/backup", HTTP_GET, []() {
+        if (!canWrite()) return;
         storageManager.saveCurrentImmediately(); // isi slot aktif yang paling baru
         static DspPreset p;
         static char b64[((sizeof(DspPreset) + 2) / 3) * 4 + 4];
@@ -544,6 +621,7 @@ void WebServerDsp::setupRoutes() {
 
     // 15b. RESTORE dari file backup: hanya preset yang lolos cek ukuran, magic & CRC yang ditulis
     server.on("/api/restore", HTTP_POST, []() {
+        if (!canWrite()) return;
         if (!server.hasArg("plain")) { server.send(400, "application/json", "{\"status\":\"error\",\"msg\":\"Data kosong\"}"); return; }
         String body = server.arg("plain");
         if (body.indexOf("\"dlms-backup\"") < 0) {
@@ -615,6 +693,8 @@ void WebServerDsp::setupRoutes() {
         if (up.status == UPLOAD_FILE_START) {
             s_otaOk = false;
             s_otaErr = "";
+            const char* why = webWriteDenied();
+            if (why) { s_otaErr = (why[0] == 'r') ? "Mode Lihat saja" : "Password web salah"; return; }
             if (server.arg("pin") != "0000") { s_otaErr = "Kode PIN salah"; return; }
             // Audio diam selama flash ditulis (mencegah bunyi aneh di speaker)
             dspEngine.setMasterMute(true);
@@ -641,6 +721,7 @@ void WebServerDsp::setupRoutes() {
 
     // 15. Factory Reset
     server.on("/api/factory_reset", HTTP_POST, []() {
+        if (!canWrite()) return;
         // Wajib kode PIN yang sama dengan menu LCD (0000)
         JsonDocument doc;
         deserializeJson(doc, server.arg("plain"));

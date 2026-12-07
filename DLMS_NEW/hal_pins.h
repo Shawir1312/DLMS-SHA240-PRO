@@ -72,6 +72,9 @@
 // cukup besar agar terbaca bukan-nol oleh detektor, dan berupa nada 24 kHz yang dibuang filter internal DAC.
 #define DAC_ANTI_MUTE_DITHER 65536
 
+// WiFi mati otomatis bila halaman web tidak dibuka selama ini (menit). 0 = tidak pernah mati otomatis.
+#define WIFI_IDLE_OFF_MIN      15
+
 // Diagnosa audio ke Serial Monitor (115200): tiap 100 ms cetak level input, DC offset input,
 // dan level 4 output — hanya saat ada sinyal di atas -90 dBFS. 1 = nyalakan, 0 = matikan.
 #define DLMS_AUDIO_DIAG        0
