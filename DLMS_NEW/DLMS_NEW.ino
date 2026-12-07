@@ -61,8 +61,18 @@ static void audioTask(void* param) {
 
     while (1) {
         if (g_dspStorageBusy) {
-            // Flash LittleFS sedang ditulis/dibaca. Tunda sejenak agar I2S tidak desync/underflow
-            vTaskDelay(pdMS_TO_TICKS(2));
+            // Flash LittleFS sedang ditulis/dibaca: proses audio ditahan, tapi DAC tetap diberi data dither
+            // (bukan nol), supaya auto-mute PCM5102 tidak aktif lalu berbunyi "tut" saat menyala lagi.
+            static int32_t ditherPcm[AUDIO_BLOCK_FRAMES * 2];
+            static bool ditherReady = false;
+            if (!ditherReady) {
+                for (int i = 0; i < AUDIO_BLOCK_FRAMES * 2; i++) {
+                    ditherPcm[i] = ((i / 2) & 1) ? DAC_ANTI_MUTE_DITHER : -DAC_ANTI_MUTE_DITHER;
+                }
+                ditherReady = true;
+            }
+            i2sDuplex.writeDac1(ditherPcm, AUDIO_BLOCK_FRAMES); // menunggu ruang DMA = jeda alami ~0.67 ms
+            i2sDuplex.writeDac2(ditherPcm, AUDIO_BLOCK_FRAMES);
             continue;
         }
 

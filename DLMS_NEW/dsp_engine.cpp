@@ -708,7 +708,7 @@ void DspEngine::processBlock(const int32_t* in_pcm, int32_t* out1_pcm, int32_t* 
                 case ROUTING_OFF:
                 default:
                     // Channel OFF — skip semua DSP, output 0
-                    for (int i = 0; i < n; i++) dst[i * 2 + slot] = 0;
+                    for (int i = 0; i < n; i++) dst[i * 2 + slot] = (i & 1) ? DAC_ANTI_MUTE_DITHER : -DAC_ANTI_MUTE_DITHER;
                     continue;
             }
         }
@@ -800,7 +800,7 @@ void DspEngine::processBlock(const int32_t* in_pcm, int32_t* out1_pcm, int32_t* 
             if (a > pk) pk = a;
             sq += v * v;
 
-            dst[i * 2 + slot] = (int32_t)(v * FLOAT_TO_INT32);
+            dst[i * 2 + slot] = (int32_t)(v * FLOAT_TO_INT32) + ((i & 1) ? DAC_ANTI_MUTE_DITHER : -DAC_ANTI_MUTE_DITHER);
         }
 
         // Snap ramp ke target bila sudah sangat dekat (hindari denormal)

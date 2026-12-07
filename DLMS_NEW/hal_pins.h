@@ -66,5 +66,11 @@
 #define AUDIO_MAX_DELAY_MS 100.0f // 100 ms delay maksimum
 #define AUDIO_MAX_DELAY_SAMP 4800 // 4800 sampel delay buffer (~100 ms @ 48kHz)
 
+// Anti auto-mute PCM5102: chip membisukan output sendiri bila data L & R NOL selama 1024 LRCK (~21 ms)
+// dan fitur ini tidak bisa dimatikan; saat bisu/bunyi lagi terdengar "tut" (misalnya saat musik berhenti).
+// Solusi dari TI: jangan pernah kirim nol. Tambahkan +-65536 bergantian tiap sampel (1 LSB 16-bit, ~-90 dBFS):
+// cukup besar agar terbaca bukan-nol oleh detektor, dan berupa nada 24 kHz yang dibuang filter internal DAC.
+#define DAC_ANTI_MUTE_DITHER 65536
+
 // 5. Konfigurasi Serial Debug
 #define SERIAL_DEBUG_BAUD 115200
