@@ -540,22 +540,41 @@ void TftDisplay::renderHomeScreen() {
         canvas.print(gBuf);
     }
 
-    // 3. Footer
+    // 3. Footer status: [SHAWIR]  petunjuk / gembok  [jam] uptime  — tampil juga saat terkunci
+    canvas.fillRect(0, 116, 160, 12, COLOR_FOOTER_BG);
+    canvas.drawFastHLine(0, 116, 160, blend565(_screenLocked ? COLOR_ALERT_RED : COLOR_HDR_RIGHT, COLOR_BG, 160));
+
+    canvas.setTextColor(COLOR_ORANGE);
+    canvas.setCursor(2, 119);
+    canvas.print("SHAWIR");
+
     if (_screenLocked) {
-        // Gembok kecil di footer
-        canvas.fillRect(0, 116, 160, 12, COLOR_FOOTER_BG);
-        canvas.drawFastHLine(0, 116, 160, blend565(COLOR_ALERT_RED, COLOR_BG, 160));
-        canvas.drawRoundRect(36, 118, 7, 6, 2, COLOR_MUTE_BADGE);
-        canvas.fillRect(35, 121, 9, 6, COLOR_MUTE_BADGE);
+        // Gembok + cara membuka
+        canvas.drawRoundRect(46, 118, 7, 6, 2, COLOR_MUTE_BADGE);
+        canvas.fillRect(45, 121, 9, 6, COLOR_MUTE_BADGE);
         canvas.setTextColor(COLOR_MUTE_BADGE);
-        canvas.setCursor(48, 119);
-        canvas.print("Tahan K0 4 dtk");
-        return;
-    } else if (_inEditMode) {
-        renderFooterBar("O:Gain", "SW:OK", "K0:Batal");
+        canvas.setCursor(57, 119);
+        canvas.print("K0 4dtk");
     } else {
-        renderFooterBar("O:Kanal", "SW:Gain", "K0:Menu");
+        const char* hint = _inEditMode ? "SW:OK" : "K0:Menu";
+        canvas.setTextColor(_inEditMode ? COLOR_METER_GRN : COLOR_CYAN);
+        canvas.setCursor(74 - (int16_t)strlen(hint) * 3, 119);
+        canvas.print(hint);
     }
+
+    // Uptime jam:menit:detik (jam bisa > 99)
+    uint32_t up = (uint32_t)(esp_timer_get_time() / 1000000ULL);
+    char upBuf[12];
+    snprintf(upBuf, sizeof(upBuf), "%lu:%02lu:%02lu",
+             (unsigned long)(up / 3600), (unsigned long)((up / 60) % 60), (unsigned long)(up % 60));
+    int16_t ux = 158 - (int16_t)strlen(upBuf) * 6;
+    // Ikon jam kecil
+    canvas.drawCircle(ux - 6, 122, 3, COLOR_GRAY);
+    canvas.drawFastVLine(ux - 6, 120, 3, COLOR_GRAY);
+    canvas.drawFastHLine(ux - 6, 122, 2, COLOR_GRAY);
+    canvas.setTextColor(COLOR_WHITE);
+    canvas.setCursor(ux, 119);
+    canvas.print(upBuf);
 }
 
 // ============================================================================

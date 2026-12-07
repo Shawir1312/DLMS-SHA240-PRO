@@ -34,6 +34,7 @@ Crossover, PEQ, limiter, delay & routing — diatur langsung dari layar LCD dan 
 | 💾 | **10 Slot Preset** | Muat, simpan, **ganti nama** — tersimpan di flash (LittleFS) dengan CRC32 |
 | 🖥️ | **LCD Berwarna** | Meter LED 6 kanal, menu berwarna, editor PEQ & crossover 3 langkah |
 | 📶 | **Web Dashboard** | Responsif untuk HP & desktop, sinkron 2 arah dengan LCD |
+| ⏱️ | **Uptime di Home** | Lama alat menyala (jam:menit:detik) + nama **SHAWIR** di pojok bawah, tetap tampil saat terkunci |
 | 🔒 | **Keamanan** | Kunci layar, kunci otomatis 10 menit, Factory Reset pakai kode PIN |
 | ⚡ | **Hemat CPU** | DSP diproses per blok 32 sampel di Core 1, UI & web di Core 0 |
 
@@ -43,9 +44,9 @@ Crossover, PEQ, limiter, delay & routing — diatur langsung dari layar LCD dan 
 
 <table>
   <tr>
-    <td align="center"><img src="docs/images/lcd_home.png" width="240"><br><b>🏠 Home</b><br><sub>Meter LED 6 kanal, angka peak dB</sub></td>
+    <td align="center"><img src="docs/images/lcd_home.png" width="240"><br><b>🏠 Home</b><br><sub>Meter LED 6 kanal, peak dB, uptime</sub></td>
     <td align="center"><img src="docs/images/lcd_menu.png" width="240"><br><b>📋 Menu</b><br><sub>11 menu berwarna</sub></td>
-    <td align="center"><img src="docs/images/lcd_home_locked.png" width="240"><br><b>🔒 Terkunci</b><br><sub>Tidak ada kanal yang bisa dipilih</sub></td>
+    <td align="center"><img src="docs/images/lcd_home_locked.png" width="240"><br><b>🔒 Terkunci</b><br><sub>Kanal tidak bisa dipilih, uptime tetap tampil</sub></td>
   </tr>
   <tr>
     <td align="center"><img src="docs/images/lcd_peq1_kanal.png" width="240"><br><b>📈 PEQ — Langkah 1</b><br><sub>Pilih kanal</sub></td>
@@ -87,8 +88,8 @@ Crossover, PEQ, limiter, delay & routing — diatur langsung dari layar LCD dan 
 | BCK (bersama) | `4` | PCM1808 pin 8 + BCK kedua PCM5102 |
 | LRCK (bersama) | `5` | PCM1808 pin 7 + LRCK kedua PCM5102 |
 | Data ADC | `6` | PCM1808 pin 9 (DOUT) |
-| Data DAC1 | `15` | DIN PCM5102 #1 (Out 1 & 2) |
-| Data DAC2 | `7` | DIN PCM5102 #2 (Out 3 & 4) |
+| Data DAC1 | `7` | DIN PCM5102 #1 (Out 1 & 2) |
+| Data DAC2 | `15` | DIN PCM5102 #2 (Out 3 & 4) |
 
 > [!IMPORTANT]
 > **XSMT PCM5102 wajib ke 3.3V** (jumper 3 = **H** di modul ungu, atau resistor 10k ke 3.3V). Pin XSMT yang mengambang menyebabkan **desis** atau suara putus-putus.

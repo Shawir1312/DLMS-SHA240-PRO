@@ -23,8 +23,8 @@
 #define I2S_ADC_DATA_PIN PCM1808_DOUT_PIN
 
 // I2S Data Pins ke Dual DAC PCM5102
-#define I2S_DAC1_DATA_PIN 15 // Data Out ke DAC1 (PCM5102 #1: Output 1 & 2)
-#define I2S_DAC2_DATA_PIN 7  // Data Out ke DAC2 (PCM5102 #2: Output 3 & 4)
+#define I2S_DAC1_DATA_PIN 7 // Data Out ke DAC1 (PCM5102 #1: Output 1 & 2)
+#define I2S_DAC2_DATA_PIN 15  // Data Out ke DAC2 (PCM5102 #2: Output 3 & 4)
 
 // Soft-Mute XSMT PCM5102: -1 = tidak dipakai (XSMT ditarik HIGH di board)
 #define DAC1_XSMT_PIN -1
