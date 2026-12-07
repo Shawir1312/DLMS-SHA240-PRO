@@ -52,6 +52,9 @@ header { position: sticky; top: 0; z-index: 100; background: linear-gradient(90d
 .card-title { font-size: 13px; font-weight: 800; color: var(--cyan); text-transform: uppercase; letter-spacing: .5px; }
 .section-label { font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: .5px; margin: 4px 0 8px; color: var(--muted); }
 .grid-2col, .grid-4col { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 10px; }
+/* Isi grid boleh menyempit (pilihan select yang panjang tidak membuat halaman melebar di HP) */
+.grid-2col > *, .grid-4col > * { min-width: 0; }
+select { max-width: 100%; text-overflow: ellipsis; }
 @media (max-width: 600px) {
   .container { padding: 0 8px; gap: 10px; margin-top: 8px; }
   .card { padding: 10px; }
@@ -280,8 +283,14 @@ svg.curve-svg { width: 100%; height: 100%; display: block; }
   <div class="card" id="tab-presets" style="display:none;">
     <div class="card-header">
       <span class="card-title">Preset</span>
-      <button class="btn-act danger" onclick="confirmFactoryReset()">Factory Reset</button>
+      <div style="display:flex; gap:6px; flex-wrap:wrap;">
+        <button class="btn-act cyan" onclick="downloadBackup()">&#11015; Backup</button>
+        <button class="btn-act" onclick="document.getElementById('restore-file').click()">&#11014; Restore</button>
+        <button class="btn-act danger" onclick="confirmFactoryReset()">Factory Reset</button>
+        <input type="file" id="restore-file" accept=".json,application/json" style="display:none;" onchange="doRestore(this)">
+      </div>
     </div>
+    <p style="color:var(--muted); font-size:11px; margin:-4px 0 10px;">Backup menyimpan semua preset ke file .json di HP/laptop. Restore mengembalikannya ke alat (preset di alat akan ditimpa).</p>
     <div id="preset-list" style="display:flex; flex-direction:column; gap:8px;"></div>
   </div>
 
@@ -335,6 +344,28 @@ svg.curve-svg { width: 100%; height: 100%; display: block; }
           <span></span>
           <button class="btn-act cyan" onclick="saveWifiSetup()">Simpan & Terapkan WiFi</button>
         </div>
+      </div>
+
+      <div class="box-sub">
+        <div class="box-title">&#128260; Update Firmware (OTA)</div>
+        <p style="color:var(--muted); font-size:11px; margin-bottom:6px;">
+          Arduino IDE &rarr; Sketch &rarr; <b>Export Compiled Binary</b>, lalu pilih file <b>DLMS_NEW.ino.bin</b> (bukan <i>merged</i> / <i>bootloader</i>).
+          Audio akan diam selama update, lalu alat restart otomatis. Setelah restart WiFi mati &mdash; nyalakan lagi dari menu.
+        </p>
+        <div class="control-row">
+          <label>File .bin</label>
+          <input type="file" id="ota-file" accept=".bin" style="flex:1; min-width:0; color:var(--muted); font-size:12px;">
+        </div>
+        <div class="control-row">
+          <label>Kode PIN</label>
+          <input type="password" id="ota-pin" inputmode="numeric" maxlength="4" placeholder="4 digit" style="width:90px;">
+          <span style="flex:1;"></span>
+          <button class="btn-act cyan" id="ota-btn" onclick="startOta()">Upload &amp; Update</button>
+        </div>
+        <div style="background:#040810; border:1px solid var(--line); border-radius:6px; height:10px; overflow:hidden; margin-top:8px;">
+          <div id="ota-bar" style="height:100%; width:0%; background:linear-gradient(90deg, var(--orange), var(--yellow)); transition:width .2s;"></div>
+        </div>
+        <div id="ota-status" style="font-size:12px; color:var(--muted); margin-top:6px;">Siap</div>
       </div>
     </div>
   </div>
@@ -1121,6 +1152,94 @@ function renamePresetSlot(s) {
       showToast(res.msg || 'Gagal ganti nama');
     }
   });
+}
+
+/* BACKUP & RESTORE PRESET */
+function downloadBackup() {
+  showToast('Menyiapkan backup...');
+  fetch('/api/backup')
+    .then(r => { if (!r.ok) throw new Error(r.status); return r.blob(); })
+    .then(blob => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'dlms-backup-' + new Date().toISOString().slice(0, 10) + '.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+      showToast('Backup berhasil diunduh');
+    })
+    .catch(() => showToast('Gagal membuat backup'));
+}
+
+function doRestore(input) {
+  const f = input.files[0];
+  input.value = '';
+  if (!f) return;
+  f.text().then(t => {
+    let j;
+    try { j = JSON.parse(t); } catch (e) { showToast('File bukan backup DLMS'); return; }
+    if (!j || j.type !== 'dlms-backup' || !Array.isArray(j.slots)) { showToast('File bukan backup DLMS'); return; }
+    if (!confirm(`Pulihkan ${j.slots.length} preset dari "${f.name}"?\nPreset di alat dengan nomor slot yang sama akan ditimpa.`)) return;
+    showToast('Memulihkan preset...');
+    postJson('/api/restore', j).then(res => {
+      if (res && res.status === 'ok') {
+        showToast(`${res.restored} preset dipulihkan` + (res.rejected ? `, ${res.rejected} ditolak` : ''));
+        renderPresets();
+        setTimeout(fetchConfig, 400);
+      } else {
+        showToast((res && res.msg) || 'Restore gagal');
+      }
+    });
+  });
+}
+
+/* UPDATE FIRMWARE (OTA) */
+function startOta() {
+  const f = document.getElementById('ota-file').files[0];
+  const pin = document.getElementById('ota-pin').value.trim();
+  const bar = document.getElementById('ota-bar');
+  const st = document.getElementById('ota-status');
+  const btn = document.getElementById('ota-btn');
+  if (!f) { showToast('Pilih file firmware .bin'); return; }
+  if (!/\.bin$/i.test(f.name) || /merged|bootloader|partitions/i.test(f.name)) { showToast('Pilih file DLMS_NEW.ino.bin'); return; }
+  if (!/^\d{4}$/.test(pin)) { showToast('Masukkan kode PIN 4 digit'); return; }
+  if (!confirm(`Update firmware dengan ${f.name} (${Math.round(f.size / 1024)} KB)?\nJangan matikan alat sampai selesai.`)) return;
+
+  const fd = new FormData();
+  fd.append('firmware', f, f.name);
+  const xhr = new XMLHttpRequest();
+  xhr.open('POST', '/api/ota?pin=' + encodeURIComponent(pin));
+  btn.disabled = true;
+  st.style.color = 'var(--muted)';
+  xhr.upload.onprogress = e => {
+    if (!e.lengthComputable) return;
+    const p = Math.round(e.loaded * 100 / e.total);
+    bar.style.width = p + '%';
+    st.textContent = p < 100 ? `Mengirim ${p}%...` : 'Menulis ke flash...';
+  };
+  xhr.onload = () => {
+    let r = {};
+    try { r = JSON.parse(xhr.responseText); } catch (e) {}
+    btn.disabled = false;
+    if (xhr.status === 200 && r.status === 'ok') {
+      bar.style.width = '100%';
+      st.style.color = 'var(--green)';
+      st.textContent = 'Berhasil! Alat restart. WiFi mati setelah restart, nyalakan lagi dari menu Setup.';
+      showToast('Update firmware berhasil');
+    } else {
+      bar.style.width = '0%';
+      st.style.color = 'var(--red)';
+      st.textContent = 'Gagal: ' + (r.msg || ('HTTP ' + xhr.status));
+    }
+  };
+  xhr.onerror = () => {
+    btn.disabled = false;
+    st.style.color = 'var(--red)';
+    st.textContent = 'Koneksi terputus. Coba lagi.';
+  };
+  st.textContent = 'Mengirim 0%...';
+  xhr.send(fd);
 }
 
 function confirmFactoryReset() {

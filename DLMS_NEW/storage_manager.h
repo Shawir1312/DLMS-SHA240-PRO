@@ -22,6 +22,8 @@ public:
     bool loadPreset(uint8_t slot, DspPreset& preset);
     bool savePreset(uint8_t slot, const DspPreset& preset);
     bool renamePreset(uint8_t slot, const char* new_name);
+    // Tulis preset ke slot TANPA menjadikannya slot aktif (untuk ganti nama & restore backup)
+    bool writeSlotKeepCurrent(uint8_t slot, const DspPreset& preset);
     bool copyPreset(uint8_t src_slot, uint8_t dst_slot);
     bool deletePreset(uint8_t slot); // Reset to default
     void factoryReset();

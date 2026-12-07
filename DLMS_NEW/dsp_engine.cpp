@@ -21,6 +21,8 @@ DspEngine::DspEngine()
       _sinePhase(0.0f),
       _pinkB0(0.0f), _pinkB1(0.0f), _pinkB2(0.0f),
       _cpuUsageAvg(0.0f),
+      _bootHoldBlocks(0),
+      _bootFade(0.0f),
       _lastRawInA(0),
       _lastRawInB(0)
 {
@@ -80,6 +82,10 @@ DspEngine::~DspEngine() {
 void DspEngine::init(uint32_t sample_rate) {
     _sampleRate = (sample_rate > 0) ? sample_rate : AUDIO_SAMPLE_RATE;
     _gainRampStep = 1.0f / (0.010f * (float)_sampleRate); // 10ms ramp
+
+    // Anti "dug": 1 detik senyap (ADC/DAC stabil), lalu fade-in 2 detik
+    _bootHoldBlocks = (uint32_t)(1.0f * (float)_sampleRate / (float)AUDIO_BLOCK_FRAMES);
+    _bootFade = 0.0f;
 
     // Alokasi memori buffer delay di SRAM internal (~19.2 KB x 4 = ~76.8 KB)
     for (int i = 0; i < 4; i++) {
@@ -689,6 +695,19 @@ void DspEngine::processBlock(const int32_t* in_pcm, int32_t* out1_pcm, int32_t* 
         }
     }
 
+    // Fade-in saat boot (dihitung sekali per blok; kurva kuadrat agar naik terdengar halus)
+    float bootGain = 1.0f;
+    if (_bootFade < 1.0f) {
+        if (_bootHoldBlocks > 0) {
+            _bootHoldBlocks--;
+            bootGain = 0.0f;
+        } else {
+            _bootFade += (float)n / (2.0f * (float)_sampleRate);
+            if (_bootFade > 1.0f) _bootFade = 1.0f;
+            bootGain = _bootFade * _bootFade;
+        }
+    }
+
     // 3. Proses 4 Kanal Output
     for (int ch = 0; ch < 4; ch++) {
         float s[AUDIO_BLOCK_FRAMES];
@@ -767,7 +786,7 @@ void DspEngine::processBlock(const int32_t* in_pcm, int32_t* out1_pcm, int32_t* 
 
             // Output Gain dengan Ramp Smoothing
             ogain += (ogtgt - ogain) * k;
-            v *= ogain;
+            v *= ogain * bootGain;
 
             // Limiter (Peak Envelope + Lookahead + Release eksponensial)
             if (limOn) {

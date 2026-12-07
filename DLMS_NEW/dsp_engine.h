@@ -125,6 +125,10 @@ private:
     // Telemetri VU Meter
     VuMeterData _meters;
     float _cpuUsageAvg;
+
+    // Anti "dug" saat alat dinyalakan: senyap dulu, lalu volume naik perlahan
+    uint32_t _bootHoldBlocks;   // sisa blok senyap
+    float _bootFade;            // 0..1 posisi fade-in
     int32_t _lastRawInA;
     int32_t _lastRawInB;
 

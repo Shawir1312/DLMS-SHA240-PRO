@@ -390,9 +390,13 @@ bool StorageManager::renamePreset(uint8_t slot, const char* new_name) {
         strncpy(_slotNames[slot], new_name, sizeof(_slotNames[slot]) - 1);
         _slotNames[slot][sizeof(_slotNames[slot]) - 1] = '\0';
     }
-    // savePreset() menjadikan slot tujuan sebagai slot aktif; ganti nama tidak boleh memindahkan slot aktif
+    return writeSlotKeepCurrent(slot, s_tempPreset);
+}
+
+bool StorageManager::writeSlotKeepCurrent(uint8_t slot, const DspPreset& preset) {
+    // savePreset() menjadikan slot tujuan sebagai slot aktif; kembalikan slot aktif semula
     uint8_t keepSlot = _currentSlot;
-    bool ok = savePreset(slot, s_tempPreset);
+    bool ok = savePreset(slot, preset);
     if (_currentSlot != keepSlot) {
         _currentSlot = keepSlot;
         File fSlot = LittleFS.open("/active_slot.txt", "w");

@@ -3,6 +3,8 @@
 #include <WebServer.h>
 #include <DNSServer.h>
 #include <ArduinoJson.h>
+#include <Update.h>
+#include <mbedtls/base64.h>
 #include "web_ui.h"
 #include "dsp_engine.h"
 #include "storage_manager.h"
@@ -505,6 +507,135 @@ void WebServerDsp::setupRoutes() {
 
         if (wifiModeChanged) {
             webServerDsp.setWifiMode(newWifiMode);
+        }
+    });
+
+    // 15a. BACKUP semua preset (slot 1..10) -> file JSON
+    //      Isi tiap slot = struct DspPreset mentah (base64) + CRC32 bawaan, jadi restore bisa memvalidasi
+    server.on("/api/backup", HTTP_GET, []() {
+        storageManager.saveCurrentImmediately(); // isi slot aktif yang paling baru
+        static DspPreset p;
+        static char b64[((sizeof(DspPreset) + 2) / 3) * 4 + 4];
+        String out;
+        out.reserve(sizeof(b64) * StorageManager::MAX_USER_PRESETS + 256);
+        out += "{\"type\":\"dlms-backup\",\"version\":1,\"preset_size\":";
+        out += (unsigned)sizeof(DspPreset);
+        out += ",\"current_slot\":";
+        out += storageManager.getCurrentSlot();
+        out += ",\"slots\":[";
+        bool first = true;
+        for (uint8_t slot = 1; slot <= StorageManager::MAX_USER_PRESETS; slot++) {
+            if (!storageManager.loadPreset(slot, p)) continue; // slot kosong dilewati
+            size_t olen = 0;
+            if (mbedtls_base64_encode((unsigned char*)b64, sizeof(b64), &olen, (const unsigned char*)&p, sizeof(DspPreset)) != 0) continue;
+            b64[olen] = '\0';
+            if (!first) out += ',';
+            first = false;
+            out += "{\"slot\":";
+            out += slot;
+            out += ",\"data\":\"";
+            out += b64;
+            out += "\"}";
+        }
+        out += "]}";
+        server.sendHeader("Content-Disposition", "attachment; filename=\"dlms-backup.json\"");
+        server.send(200, "application/json", out);
+    });
+
+    // 15b. RESTORE dari file backup: hanya preset yang lolos cek ukuran, magic & CRC yang ditulis
+    server.on("/api/restore", HTTP_POST, []() {
+        if (!server.hasArg("plain")) { server.send(400, "application/json", "{\"status\":\"error\",\"msg\":\"Data kosong\"}"); return; }
+        String body = server.arg("plain");
+        if (body.indexOf("\"dlms-backup\"") < 0) {
+            server.send(400, "application/json", "{\"status\":\"error\",\"msg\":\"Bukan file backup DLMS\"}");
+            return;
+        }
+        int ps = body.indexOf("\"preset_size\":");
+        if (ps < 0 || (size_t)body.substring(ps + 14).toInt() != sizeof(DspPreset)) {
+            server.send(400, "application/json", "{\"status\":\"error\",\"msg\":\"Backup dari versi firmware lain\"}");
+            return;
+        }
+        static DspPreset p;
+        int restored = 0, rejected = 0, pos = 0;
+        while (true) {
+            int s = body.indexOf("\"slot\":", pos);
+            if (s < 0) break;
+            int slot = body.substring(s + 7).toInt();
+            int d = body.indexOf("\"data\":\"", s);
+            if (d < 0) break;
+            d += 8;
+            int e = body.indexOf('"', d);
+            if (e < 0) break;
+            pos = e + 1;
+            size_t olen = 0;
+            bool ok = slot >= 1 && slot <= StorageManager::MAX_USER_PRESETS &&
+                      mbedtls_base64_decode((unsigned char*)&p, sizeof(DspPreset), &olen,
+                                            (const unsigned char*)body.c_str() + d, e - d) == 0 &&
+                      olen == sizeof(DspPreset) && p.magic == 0x444C4D53 &&
+                      p.crc32 == StorageManager::calculateCrc32(p);
+            if (ok && storageManager.writeSlotKeepCurrent((uint8_t)slot, p)) restored++;
+            else rejected++;
+        }
+        // Muat ulang slot aktif ke DSP agar langsung terpakai
+        static DspPreset cur;
+        dspEngine.setMasterMute(true);
+        delay(25);
+        if (storageManager.loadPreset(storageManager.getCurrentSlot(), cur)) dspEngine.setConfig(cur);
+        // WiFi tetap seperti sekarang (halaman web jangan sampai putus)
+        SetupConfig su = dspEngine.getConfig().setup;
+        su.wifi_mode = webServerDsp.getWifiMode();
+        dspEngine.setSetup(su);
+        delay(25);
+        dspEngine.setMasterMute(false);
+
+        char buf[96];
+        snprintf(buf, sizeof(buf), "{\"status\":\"%s\",\"restored\":%d,\"rejected\":%d,\"ver\":%lu}",
+                 restored > 0 ? "ok" : "error", restored, rejected, (unsigned long)dspEngine.getConfigVersion());
+        server.send(restored > 0 ? 200 : 400, "application/json", buf);
+    });
+
+    // 15c. UPDATE FIRMWARE (OTA) — upload file .bin, wajib kode PIN yang sama dengan Factory Reset
+    static bool s_otaOk = false;
+    static String s_otaErr;
+    server.on("/api/ota", HTTP_POST, []() {
+        // Dipanggil setelah upload selesai
+        if (s_otaOk) {
+            server.send(200, "application/json", "{\"status\":\"ok\"}");
+            delay(800);
+            ESP.restart();
+        }
+        if (Update.isRunning()) Update.abort();
+        g_dspStorageBusy = false;
+        dspEngine.setMasterMute(false);
+        String msg = s_otaErr.length() ? s_otaErr : String("Upload gagal");
+        msg.replace("\"", "'");
+        server.send(400, "application/json", "{\"status\":\"error\",\"msg\":\"" + msg + "\"}");
+    }, []() {
+        HTTPUpload& up = server.upload();
+        if (up.status == UPLOAD_FILE_START) {
+            s_otaOk = false;
+            s_otaErr = "";
+            if (server.arg("pin") != "0000") { s_otaErr = "Kode PIN salah"; return; }
+            // Audio diam selama flash ditulis (mencegah bunyi aneh di speaker)
+            dspEngine.setMasterMute(true);
+            g_dspStorageBusy = true;
+            Serial.printf("[OTA] Mulai: %s\n", up.filename.c_str());
+            if (!Update.begin(UPDATE_SIZE_UNKNOWN)) s_otaErr = Update.errorString();
+        } else if (up.status == UPLOAD_FILE_WRITE) {
+            if (s_otaErr.length() == 0 && Update.write(up.buf, up.currentSize) != up.currentSize) {
+                s_otaErr = Update.errorString();
+            }
+        } else if (up.status == UPLOAD_FILE_END) {
+            if (s_otaErr.length() == 0) {
+                if (Update.end(true)) {
+                    s_otaOk = true;
+                    Serial.printf("[OTA] Selesai: %u byte, restart...\n", (unsigned)up.totalSize);
+                } else {
+                    s_otaErr = Update.errorString();
+                }
+            }
+        } else if (up.status == UPLOAD_FILE_ABORTED) {
+            s_otaErr = "Upload terputus";
         }
     });
 
